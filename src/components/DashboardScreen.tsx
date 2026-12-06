@@ -135,11 +135,8 @@ export function DashboardScreen({
               className="mt-1 -ml-1.5 px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1.5 text-xs text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 active:bg-slate-200 transition-colors max-w-full"
             >
               <span className="truncate font-medium">
-                {headerPrimaryName || 'Семейный планировщик покупок'}
+                {headerPrimaryName || 'Совместный планировщик покупок'}
               </span>
-              {cleanDisplayName && cleanLogin && cleanDisplayName.toLowerCase() !== cleanLogin.toLowerCase() && (
-                <span className="text-slate-400 truncate">@{cleanLogin}</span>
-              )}
               <Pencil className="w-3 h-3 text-slate-400 shrink-0" />
             </button>
           </div>
@@ -279,19 +276,19 @@ export function DashboardScreen({
 
                       <div className="flex items-center flex-wrap gap-1.5 mt-1.5">
                         {stat.todayCount > 0 && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                            <Flame className="w-3 h-3 fill-rose-500 text-rose-500" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
+                            <Flame className="w-3 h-3 fill-rose-500 text-rose-500 shrink-0" />
                             Сегодня: {stat.todayCount}
                           </span>
                         )}
                         {stat.hasPrices && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 whitespace-nowrap">
                             {formatRub(stat.totalBudget)}
                           </span>
                         )}
                         {isShared && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
-                            <Users className="w-3 h-3" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
+                            <Users className="w-3 h-3 shrink-0" />
                             {role === 'viewer'
                               ? 'Только просмотр'
                               : role === 'editor'

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -26,9 +26,32 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+
+  const handleTogglePassword = () => {
+    const input = passwordInputRef.current;
+    const wasFocused = input !== null && document.activeElement === input;
+    const selStart = input?.selectionStart ?? null;
+    const selEnd = input?.selectionEnd ?? null;
+
+    setShowPassword((prev) => !prev);
+
+    if (wasFocused && input) {
+      requestAnimationFrame(() => {
+        input.focus({ preventScroll: true });
+        if (selStart !== null && selEnd !== null) {
+          try {
+            input.setSelectionRange(selStart, selEnd);
+          } catch {
+            // Ignore selection range errors on unsupported input types
+          }
+        }
+      });
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,7 +121,7 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
             PayPlan
           </h1>
           <p className="text-sm text-slate-500">
-            Семейный планировщик покупок с синхронизацией
+            Совместный планировщик покупок
           </p>
         </div>
 
@@ -204,6 +227,7 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  ref={passwordInputRef}
                   id="auth-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete={
@@ -218,7 +242,10 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
+                  tabIndex={-1}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleTogglePassword}
                   aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
                   title={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
                   className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 active:bg-slate-200 transition-colors absolute right-1.5 top-1/2 -translate-y-1/2"
