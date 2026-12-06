@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Database, Loader2 } from 'lucide-react';
+import { AlertTriangle, Database, Loader2 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { CreatePlanSheet } from './components/CreatePlanSheet';
 import { DashboardScreen } from './components/DashboardScreen';
 import { PlanDetailScreen } from './components/PlanDetailScreen';
+import { ShareSheet } from './components/ShareSheet';
 import { Toast } from './components/Toast';
 import {
+  acceptInviteInDb,
   clearBoughtItemsInDb,
   createItemInDb,
   createListInDb,
@@ -24,6 +26,7 @@ import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type {
   ItemLink,
   LargeStatus,
+  ListRole,
   PlanColor,
   PlanIcon,
   Priority,
@@ -36,6 +39,48 @@ const STATUS_CYCLE: Record<LargeStatus, LargeStatus> = {
   saving: 'ready',
   ready: 'research',
 };
+
+const PENDING_INVITE_KEY = 'payplan_pending_invite_token';
+
+function extractInviteToken(pathname: string): string | null {
+  const match = pathname.match(/^\/invite\/([^/]+)\/?$/);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]).trim() || null;
+  } catch {
+    return match[1].trim() || null;
+  }
+}
+
+function getPendingInviteToken(): string | null {
+  const fromUrl = extractInviteToken(window.location.pathname);
+  if (fromUrl) return fromUrl;
+  try {
+    const saved = sessionStorage.getItem(PENDING_INVITE_KEY);
+    return saved?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingInviteToken(token: string): void {
+  try {
+    sessionStorage.setItem(PENDING_INVITE_KEY, token);
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+}
+
+function clearPendingInviteToken(): void {
+  try {
+    sessionStorage.removeItem(PENDING_INVITE_KEY);
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+  if (window.location.pathname.startsWith('/invite/')) {
+    window.history.replaceState({}, '', '/');
+  }
+}
 
 function getDisplayLogin(session: Session): string | undefined {
   const metaUsername = session.user.user_metadata?.username;
@@ -61,11 +106,30 @@ export function App() {
 
   const [lists, setLists] = useState<ShoppingList[]>([]);
   const [items, setItems] = useState<ShoppingItem[]>([]);
+  const [rolesByListId, setRolesByListId] = useState<Record<string, ListRole>>(
+    {}
+  );
+  const [memberCountsByListId, setMemberCountsByListId] = useState<
+    Record<string, number>
+  >({});
   const [dataLoading, setDataLoading] = useState(false);
 
+  const [inviteProcessing, setInviteProcessing] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [hasPendingInvite, setHasPendingInvite] = useState<boolean>(() =>
+    Boolean(getPendingInviteToken())
+  );
+
   const [selectedListId, setSelectedListId] = useState<string | null>(null);
+  const selectedListIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedListIdRef.current = selectedListId;
+  }, [selectedListId]);
+
+  const [membersVersion, setMembersVersion] = useState(0);
   const [isPlanSheetOpen, setIsPlanSheetOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<ShoppingList | null>(null);
+  const [isShareSheetOpen, setIsShareSheetOpen] = useState(false);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -94,6 +158,15 @@ export function App() {
     };
   }, []);
 
+  // Save invite token from URL into sessionStorage immediately if present
+  useEffect(() => {
+    const urlToken = extractInviteToken(window.location.pathname);
+    if (urlToken) {
+      savePendingInviteToken(urlToken);
+      setHasPendingInvite(true);
+    }
+  }, []);
+
   // Auth lifecycle
   useEffect(() => {
     if (!supabase) {
@@ -117,7 +190,10 @@ export function App() {
       if (!nextSession) {
         setLists([]);
         setItems([]);
+        setRolesByListId({});
+        setMemberCountsByListId({});
         setSelectedListId(null);
+        setIsShareSheetOpen(false);
       }
     });
 
@@ -127,35 +203,88 @@ export function App() {
     };
   }, []);
 
-  // Data loading + Realtime subscription
+  // Data loading + pending invite processing + Realtime subscription
   useEffect(() => {
     const client = supabase;
     const userId = session?.user?.id;
     if (!client || !userId) return;
 
     let cancelled = false;
-    setDataLoading(true);
 
-    fetchWorkspaceData(client)
-      .then((data) => {
+    const loadAllAndProcessInvite = async () => {
+      const pendingToken = getPendingInviteToken();
+      if (pendingToken) {
+        setInviteProcessing(true);
+        setInviteError(null);
+
+        try {
+          const joinedListId = await acceptInviteInDb(client, pendingToken);
+          if (cancelled) return;
+          clearPendingInviteToken();
+          setHasPendingInvite(false);
+          const data = await fetchWorkspaceData(client, userId);
+          if (cancelled) return;
+          setLists(data.lists);
+          setItems(data.items);
+          setRolesByListId(data.rolesByListId);
+          setMemberCountsByListId(data.memberCountsByListId);
+          setSelectedListId(joinedListId);
+          showToast('Вы присоединились к плану', 'success');
+        } catch (err) {
+          console.error('[PayPlan] acceptInvite error:', err);
+          if (!cancelled) {
+            clearPendingInviteToken();
+            setHasPendingInvite(false);
+            setInviteError(
+              'Ссылка-приглашение недействительна или была отключена владельцем.'
+            );
+            // Still load user's existing workspace in background
+            fetchWorkspaceData(client, userId)
+              .then((data) => {
+                if (cancelled) return;
+                setLists(data.lists);
+                setItems(data.items);
+                setRolesByListId(data.rolesByListId);
+                setMemberCountsByListId(data.memberCountsByListId);
+              })
+              .catch(() => {});
+          }
+        } finally {
+          if (!cancelled) {
+            setInviteProcessing(false);
+          }
+        }
+        return;
+      }
+
+      setDataLoading(true);
+      try {
+        const data = await fetchWorkspaceData(client, userId);
         if (cancelled) return;
         setLists(data.lists);
         setItems(data.items);
-      })
-      .catch((err) => {
+        setRolesByListId(data.rolesByListId);
+        setMemberCountsByListId(data.memberCountsByListId);
+      } catch (err) {
         console.error('[PayPlan] fetchWorkspaceData error:', err);
         if (!cancelled) {
           showToast(
             formatSupabaseError(err, 'Не удалось загрузить данные из Supabase')
           );
         }
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setDataLoading(false);
-      });
+      }
+    };
+
+    loadAllAndProcessInvite();
+
+    const channelId = `payplan-realtime-${userId}-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 7)}`;
 
     const channel = client
-      .channel(`payplan-realtime-${userId}`)
+      .channel(channelId)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'lists' },
@@ -180,6 +309,7 @@ export function App() {
             setLists((prev) => prev.filter((l) => l.id !== deletedId));
             setItems((prev) => prev.filter((i) => i.listId !== deletedId));
             setSelectedListId((prev) => (prev === deletedId ? null : prev));
+            setIsShareSheetOpen(false);
           }
         }
       )
@@ -208,7 +338,125 @@ export function App() {
           }
         }
       )
-      .subscribe();
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'list_members' },
+        (payload) => {
+          setMembersVersion((v) => v + 1);
+
+          if (payload.eventType === 'INSERT') {
+            const added = payload.new as {
+              list_id?: string;
+              user_id?: string;
+              role?: string;
+            };
+            if (!added.list_id) return;
+            const listId = added.list_id;
+
+            if (
+              added.user_id === userId &&
+              (added.role === 'owner' ||
+                added.role === 'editor' ||
+                added.role === 'viewer')
+            ) {
+              const role = added.role;
+              setRolesByListId((prev) => ({ ...prev, [listId]: role }));
+              fetchWorkspaceData(client, userId)
+                .then((data) => {
+                  if (cancelled) return;
+                  setLists(data.lists);
+                  setItems(data.items);
+                  setRolesByListId(data.rolesByListId);
+                  setMemberCountsByListId(data.memberCountsByListId);
+                })
+                .catch(() => {});
+            } else {
+              setMemberCountsByListId((prev) => ({
+                ...prev,
+                [listId]: (prev[listId] ?? 1) + 1,
+              }));
+            }
+          } else if (payload.eventType === 'UPDATE') {
+            const updated = payload.new as {
+              list_id?: string;
+              user_id?: string;
+              role?: string;
+            };
+            if (
+              !updated.list_id ||
+              updated.user_id !== userId ||
+              (updated.role !== 'owner' &&
+                updated.role !== 'editor' &&
+                updated.role !== 'viewer')
+            ) {
+              return;
+            }
+            const listId = updated.list_id;
+            const nextRole = updated.role;
+            setRolesByListId((prev) => ({ ...prev, [listId]: nextRole }));
+
+            if (selectedListIdRef.current === listId) {
+              const roleLabel =
+                nextRole === 'editor'
+                  ? 'Редактор'
+                  : nextRole === 'viewer'
+                    ? 'Только просмотр'
+                    : 'Владелец';
+              showToast(`Ваши права обновлены: ${roleLabel}`);
+            }
+          } else if (payload.eventType === 'DELETE') {
+            const removed = payload.old as {
+              list_id?: string;
+              user_id?: string;
+            };
+            if (!removed.list_id) return;
+            const listId = removed.list_id;
+
+            if (!removed.user_id || removed.user_id === userId) {
+              // Refresh if user_id wasn't present, or remove immediately if it was this user
+              if (removed.user_id === userId) {
+                setLists((prev) => prev.filter((l) => l.id !== listId));
+                setItems((prev) => prev.filter((i) => i.listId !== listId));
+                setRolesByListId((prev) => {
+                  const next = { ...prev };
+                  delete next[listId];
+                  return next;
+                });
+                setMemberCountsByListId((prev) => {
+                  const next = { ...prev };
+                  delete next[listId];
+                  return next;
+                });
+                if (selectedListIdRef.current === listId) {
+                  setSelectedListId(null);
+                  setIsShareSheetOpen(false);
+                  showToast('Доступ к плану закрыт владельцем');
+                }
+              } else {
+                fetchWorkspaceData(client, userId)
+                  .then((data) => {
+                    if (cancelled) return;
+                    setLists(data.lists);
+                    setItems(data.items);
+                    setRolesByListId(data.rolesByListId);
+                    setMemberCountsByListId(data.memberCountsByListId);
+                  })
+                  .catch(() => {});
+              }
+            } else {
+              setMemberCountsByListId((prev) => ({
+                ...prev,
+                [listId]: Math.max(1, (prev[listId] ?? 2) - 1),
+              }));
+            }
+          }
+        }
+      )
+      .subscribe((status, err) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.error('[PayPlan Realtime] subscription issue:', status, err);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -221,10 +469,14 @@ export function App() {
       ? lists.find((l) => l.id === selectedListId) ?? null
       : null;
 
+  const selectedPlanRole: ListRole =
+    selectedPlan ? rolesByListId[selectedPlan.id] ?? 'owner' : 'owner';
+
   const handleSignOut = async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
     setSelectedListId(null);
+    setIsShareSheetOpen(false);
   };
 
   const handleOpenCreatePlan = () => {
@@ -233,6 +485,7 @@ export function App() {
   };
 
   const handleOpenEditPlan = (plan: ShoppingList) => {
+    if ((rolesByListId[plan.id] ?? 'owner') !== 'owner') return;
     setEditingPlan(plan);
     setIsPlanSheetOpen(true);
   };
@@ -246,6 +499,7 @@ export function App() {
     if (!supabase || !session?.user?.id) return;
 
     if (editingPlan) {
+      if ((rolesByListId[editingPlan.id] ?? 'owner') !== 'owner') return;
       const targetId = editingPlan.id;
       const prevSnapshot = lists;
       const nextPinned = editingPlan.isArchived ? false : data.isPinned;
@@ -285,6 +539,8 @@ export function App() {
       setLists((prev) =>
         prev.some((l) => l.id === created.id) ? prev : [created, ...prev]
       );
+      setRolesByListId((prev) => ({ ...prev, [created.id]: 'owner' }));
+      setMemberCountsByListId((prev) => ({ ...prev, [created.id]: 1 }));
       showToast(`План «${data.title}» создан`, 'success');
     } catch (err) {
       console.error('[PayPlan] createListInDb error:', err);
@@ -293,7 +549,7 @@ export function App() {
   };
 
   const handleTogglePin = async (listId: string) => {
-    if (!supabase) return;
+    if (!supabase || (rolesByListId[listId] ?? 'owner') !== 'owner') return;
     const target = lists.find((l) => l.id === listId);
     if (!target) return;
 
@@ -314,7 +570,7 @@ export function App() {
   };
 
   const handleToggleArchive = async (listId: string) => {
-    if (!supabase) return;
+    if (!supabase || (rolesByListId[listId] ?? 'owner') !== 'owner') return;
     const target = lists.find((l) => l.id === listId);
     if (!target) return;
 
@@ -348,7 +604,7 @@ export function App() {
   };
 
   const handleDeletePlan = async (listId: string) => {
-    if (!supabase) return;
+    if (!supabase || (rolesByListId[listId] ?? 'owner') !== 'owner') return;
     const target = lists.find((l) => l.id === listId);
     const prevLists = lists;
     const prevItems = items;
@@ -376,6 +632,8 @@ export function App() {
     if (!supabase) return;
     const target = items.find((i) => i.id === itemId);
     if (!target) return;
+    const role = rolesByListId[target.listId] ?? 'owner';
+    if (role === 'viewer') return;
 
     const prevSnapshot = items;
     const nextBought = !target.isBought;
@@ -397,6 +655,8 @@ export function App() {
     if (!supabase) return;
     const target = items.find((i) => i.id === itemId);
     if (!target || !target.status) return;
+    const role = rolesByListId[target.listId] ?? 'owner';
+    if (role === 'viewer') return;
 
     const prevSnapshot = items;
     const nextStatus = STATUS_CYCLE[target.status];
@@ -424,6 +684,8 @@ export function App() {
     note?: string;
   }) => {
     if (!supabase || !selectedListId) return;
+    const role = rolesByListId[selectedListId] ?? 'owner';
+    if (role === 'viewer') return;
 
     if (data.id) {
       const targetId = data.id;
@@ -476,6 +738,8 @@ export function App() {
 
   const handleDeleteItem = async (itemId: string) => {
     if (!supabase) return;
+    const target = items.find((i) => i.id === itemId);
+    if (target && (rolesByListId[target.listId] ?? 'owner') === 'viewer') return;
     const prevSnapshot = items;
 
     setItems((prev) => prev.filter((i) => i.id !== itemId));
@@ -492,6 +756,7 @@ export function App() {
 
   const handleClearBought = async () => {
     if (!supabase || !selectedListId) return;
+    if ((rolesByListId[selectedListId] ?? 'owner') === 'viewer') return;
     const prevSnapshot = items;
 
     setItems((prev) =>
@@ -507,6 +772,10 @@ export function App() {
       showToast(formatSupabaseError(err, 'Не удалось очистить купленные товары'));
     }
   };
+
+  const handleMembersChanged = useCallback((listId: string, count: number) => {
+    setMemberCountsByListId((prev) => ({ ...prev, [listId]: count }));
+  }, []);
 
   return (
     <div className="min-h-dvh bg-slate-100">
@@ -530,20 +799,49 @@ export function App() {
               </div>
             </div>
           </div>
-        ) : authLoading ? (
+        ) : authLoading || inviteProcessing ? (
           <div className="min-h-dvh flex flex-col items-center justify-center gap-3 text-slate-500">
             <Loader2 className="w-7 h-7 animate-spin text-slate-700" />
-            <span className="text-sm font-medium">Загрузка...</span>
+            <span className="text-sm font-medium">
+              {inviteProcessing ? 'Подключаем к плану...' : 'Загрузка...'}
+            </span>
           </div>
         ) : !session ? (
-          <AuthScreen />
+          <AuthScreen inviteNotice={hasPendingInvite} />
+        ) : inviteError ? (
+          <div className="min-h-dvh flex items-center justify-center px-5 py-10">
+            <div className="w-full max-w-sm bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-4 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-lg font-bold text-slate-900">
+                  Ссылка недействительна
+                </h1>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {inviteError}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setInviteError(null);
+                  setSelectedListId(null);
+                }}
+                className="w-full py-3 rounded-2xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 active:scale-[0.99] transition-all"
+              >
+                На главную
+              </button>
+            </div>
+          </div>
         ) : selectedPlan ? (
           <PlanDetailScreen
             plan={selectedPlan}
             items={items.filter((i) => i.listId === selectedPlan.id)}
+            userRole={selectedPlanRole}
             onBack={() => setSelectedListId(null)}
             onEditPlan={handleOpenEditPlan}
-            onShareClick={() => showToast('Доступно на следующем этапе')}
+            onShareClick={() => setIsShareSheetOpen(true)}
             onToggleBought={handleToggleBought}
             onCycleLargeStatus={handleCycleLargeStatus}
             onSaveItem={handleSaveItem}
@@ -555,6 +853,8 @@ export function App() {
           <DashboardScreen
             lists={lists}
             items={items}
+            rolesByListId={rolesByListId}
+            memberCountsByListId={memberCountsByListId}
             userLogin={getDisplayLogin(session)}
             isLoading={dataLoading}
             onOpenPlan={(id) => setSelectedListId(id)}
@@ -577,6 +877,19 @@ export function App() {
         editingPlan={editingPlan}
         onSave={handleSavePlan}
       />
+
+      {selectedPlan && session && (
+        <ShareSheet
+          isOpen={isShareSheetOpen}
+          onClose={() => setIsShareSheetOpen(false)}
+          plan={selectedPlan}
+          userRole={selectedPlanRole}
+          currentUserId={session.user.id}
+          membersVersion={membersVersion}
+          onNotify={showToast}
+          onMembersChanged={handleMembersChanged}
+        />
+      )}
 
       <Toast message={toast?.message ?? null} tone={toast?.tone ?? 'info'} />
     </div>

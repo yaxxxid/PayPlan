@@ -4,6 +4,27 @@ export type PriorityFilter = 'all' | Priority;
 
 export type LargeStatus = 'research' | 'saving' | 'ready';
 
+export type ListRole = 'owner' | 'editor' | 'viewer';
+
+export type ShareRole = 'editor' | 'viewer';
+
+export interface ListMemberInfo {
+  userId: string;
+  email: string;
+  username?: string;
+  role: ListRole;
+  createdAt: string;
+}
+
+export interface ShareLink {
+  id: string;
+  listId: string;
+  token: string;
+  role: ShareRole;
+  isActive: boolean;
+  createdAt: string;
+}
+
 export type PlanColor =
   | 'blue'
   | 'emerald'

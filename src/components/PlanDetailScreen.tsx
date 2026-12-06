@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Eye,
   Flame,
   Pencil,
   Plus,
@@ -24,6 +25,7 @@ import {
 import type {
   ItemLink,
   LargeStatus,
+  ListRole,
   Priority,
   PriorityFilter,
   ShoppingItem,
@@ -36,6 +38,7 @@ import { PlanIconBadge } from './PlanIconBadge';
 interface PlanDetailScreenProps {
   plan: ShoppingList;
   items: ShoppingItem[];
+  userRole: ListRole;
   onBack: () => void;
   onEditPlan: (plan: ShoppingList) => void;
   onShareClick: () => void;
@@ -60,6 +63,7 @@ const PRIORITY_OPTIONS: Priority[] = ['today', 'planned', 'low'];
 export function PlanDetailScreen({
   plan,
   items,
+  userRole,
   onBack,
   onEditPlan,
   onShareClick,
@@ -70,6 +74,9 @@ export function PlanDetailScreen({
   onClearBought,
   onNotify,
 }: PlanDetailScreenProps) {
+  const isOwner = userRole === 'owner';
+  const canEdit = userRole === 'owner' || userRole === 'editor';
+  const isViewer = userRole === 'viewer';
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('planned');
   const [isBoughtExpanded, setIsBoughtExpanded] = useState(false);
 
@@ -88,6 +95,14 @@ export function PlanDetailScreen({
       requestAnimationFrame(() => quickInputRef.current?.focus());
     }
   }, [isQuickInputOpen]);
+
+  useEffect(() => {
+    if (!canEdit) {
+      setIsQuickInputOpen(false);
+      setSheetOpen(false);
+      setEditingItem(null);
+    }
+  }, [canEdit]);
 
   const urgentCount = useMemo(
     () => items.filter((i) => !i.isBought && i.priority === 'today').length,
@@ -164,6 +179,7 @@ export function PlanDetailScreen({
   };
 
   const handleOpenEdit = (item: ShoppingItem) => {
+    if (!canEdit) return;
     setEditingItem(item);
     setSheetDraftTitle('');
     setSheetOpen(true);
@@ -183,19 +199,28 @@ export function PlanDetailScreen({
             <span>Все планы</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onEditPlan(plan)}
-            title="Редактировать план"
-            aria-label="Редактировать план"
-            className="flex items-center gap-2 min-w-0 px-2 py-1 rounded-xl hover:bg-slate-200/60 active:bg-slate-200 transition-colors"
-          >
-            <PlanIconBadge icon={plan.icon} color={plan.color} size="sm" />
-            <h1 className="text-base font-bold text-slate-900 truncate">
-              {plan.title}
-            </h1>
-            <Pencil className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          </button>
+          {isOwner ? (
+            <button
+              type="button"
+              onClick={() => onEditPlan(plan)}
+              title="Редактировать план"
+              aria-label="Редактировать план"
+              className="flex items-center gap-2 min-w-0 px-2 py-1 rounded-xl hover:bg-slate-200/60 active:bg-slate-200 transition-colors"
+            >
+              <PlanIconBadge icon={plan.icon} color={plan.color} size="sm" />
+              <h1 className="text-base font-bold text-slate-900 truncate">
+                {plan.title}
+              </h1>
+              <Pencil className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0 px-2 py-1">
+              <PlanIconBadge icon={plan.icon} color={plan.color} size="sm" />
+              <h1 className="text-base font-bold text-slate-900 truncate">
+                {plan.title}
+              </h1>
+            </div>
+          )}
 
           <button
             type="button"
@@ -206,6 +231,16 @@ export function PlanDetailScreen({
             <span className="hidden sm:inline">Поделиться</span>
           </button>
         </div>
+
+        {/* Viewer Read-only Badge */}
+        {isViewer && (
+          <div className="px-3 pb-2 flex items-center justify-center">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-200/80 text-slate-700 border border-slate-300/70">
+              <Eye className="w-3.5 h-3.5 text-slate-500" />
+              Только просмотр
+            </span>
+          </div>
+        )}
 
         {/* Priority Filter Chips */}
         <div className="px-3 pb-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -294,7 +329,9 @@ export function PlanDetailScreen({
               В этой выборке пока пусто
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Нажмите «+ Добавить» внизу или выберите другой фильтр приоритета
+              {canEdit
+                ? 'Нажмите «+ Добавить» внизу или выберите другой фильтр приоритета'
+                : 'В этой выборке пока нет покупок — попробуйте другой фильтр'}
             </p>
           </div>
         ) : (
@@ -312,16 +349,24 @@ export function PlanDetailScreen({
               return (
                 <div
                   key={item.id}
-                  onClick={() => handleOpenEdit(item)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleOpenEdit(item);
-                    }
-                  }}
-                  className={`bg-white rounded-3xl border shadow-xs hover:shadow-md active:scale-[0.995] transition-all cursor-pointer ${
+                  onClick={canEdit ? () => handleOpenEdit(item) : undefined}
+                  role={canEdit ? 'button' : undefined}
+                  tabIndex={canEdit ? 0 : undefined}
+                  onKeyDown={
+                    canEdit
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleOpenEdit(item);
+                          }
+                        }
+                      : undefined
+                  }
+                  className={`bg-white rounded-3xl border shadow-xs transition-all ${
+                    canEdit
+                      ? 'hover:shadow-md active:scale-[0.995] cursor-pointer'
+                      : ''
+                  } ${
                     hasDetails ? 'p-4' : 'px-3 py-2.5'
                   } ${
                     isToday
@@ -330,24 +375,38 @@ export function PlanDetailScreen({
                   }`}
                 >
                   <div className="flex items-start gap-2.5">
-                    {/* Large Checkbox touch target */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleBought(item.id);
-                      }}
-                      aria-label={`Отметить «${item.title}» купленным`}
-                      className={`-ml-1 w-10 h-10 flex items-center justify-center rounded-2xl hover:bg-slate-100 active:scale-90 transition-all shrink-0 ${
-                        hasDetails ? '-mt-1' : ''
-                      }`}
-                    >
-                      <span
-                        className={`w-6 h-6 rounded-lg border-2 ${
-                          isToday ? 'border-rose-400' : 'border-slate-300'
+                    {/* Large Checkbox touch target (disabled for viewer) */}
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleBought(item.id);
+                        }}
+                        aria-label={`Отметить «${item.title}» купленным`}
+                        className={`-ml-1 w-10 h-10 flex items-center justify-center rounded-2xl hover:bg-slate-100 active:scale-90 transition-all shrink-0 ${
+                          hasDetails ? '-mt-1' : ''
                         }`}
-                      />
-                    </button>
+                      >
+                        <span
+                          className={`w-6 h-6 rounded-lg border-2 ${
+                            isToday ? 'border-rose-400' : 'border-slate-300'
+                          }`}
+                        />
+                      </button>
+                    ) : (
+                      <div
+                        className={`-ml-1 w-10 h-10 flex items-center justify-center shrink-0 ${
+                          hasDetails ? '-mt-1' : ''
+                        }`}
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-lg border-2 opacity-60 ${
+                            isToday ? 'border-rose-300' : 'border-slate-300'
+                          }`}
+                        />
+                      </div>
+                    )}
 
                     <div className={`flex-1 min-w-0 ${hasDetails ? '' : 'py-1.5'}`}>
                       <div className="flex items-start justify-between gap-2">
@@ -398,19 +457,26 @@ export function PlanDetailScreen({
                               {pMeta.label}
                             </span>
 
-                            {sMeta && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onCycleLargeStatus(item.id);
-                                }}
-                                title="Нажмите, чтобы сменить статус"
-                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-transform active:scale-95 ${sMeta.badgeClass}`}
-                              >
-                                {sMeta.label}
-                              </button>
-                            )}
+                            {sMeta &&
+                              (canEdit ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onCycleLargeStatus(item.id);
+                                  }}
+                                  title="Нажмите, чтобы сменить статус"
+                                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-transform active:scale-95 ${sMeta.badgeClass}`}
+                                >
+                                  {sMeta.label}
+                                </button>
+                              ) : (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${sMeta.badgeClass}`}
+                                >
+                                  {sMeta.label}
+                                </span>
+                              ))}
                           </div>
 
                           {item.note && (
@@ -466,14 +532,16 @@ export function PlanDetailScreen({
                   <span>Куплено ({boughtItems.length})</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={onClearBought}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-white/80 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Очистить
-                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={onClearBought}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-white/80 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Очистить
+                  </button>
+                )}
               </div>
 
               {isBoughtExpanded && (
@@ -481,16 +549,22 @@ export function PlanDetailScreen({
                   {boughtItems.map((item) => (
                     <div
                       key={item.id}
-                      onClick={() => handleOpenEdit(item)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          handleOpenEdit(item);
-                        }
-                      }}
-                      className="flex items-center justify-between gap-2 bg-white/80 hover:bg-white rounded-2xl px-3 py-2.5 border border-slate-200/60 cursor-pointer transition-colors"
+                      onClick={canEdit ? () => handleOpenEdit(item) : undefined}
+                      role={canEdit ? 'button' : undefined}
+                      tabIndex={canEdit ? 0 : undefined}
+                      onKeyDown={
+                        canEdit
+                          ? (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleOpenEdit(item);
+                              }
+                            }
+                          : undefined
+                      }
+                      className={`flex items-center justify-between gap-2 bg-white/80 rounded-2xl px-3 py-2.5 border border-slate-200/60 transition-colors ${
+                        canEdit ? 'hover:bg-white cursor-pointer' : ''
+                      }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="w-5 h-5 rounded-md bg-emerald-500 text-white flex items-center justify-center shrink-0">
@@ -508,17 +582,19 @@ export function PlanDetailScreen({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleBought(item.id);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold shrink-0 transition-colors"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        Вернуть
-                      </button>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleBought(item.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold shrink-0 transition-colors"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Вернуть
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -528,115 +604,119 @@ export function PlanDetailScreen({
         )}
       </main>
 
-      {/* Bottom Smart '+' Action OR Quick Inline Input */}
-      <div className="fixed bottom-0 inset-x-0 z-30 pointer-events-none">
-        <div className="max-w-lg mx-auto px-4 pb-5 pt-3 bg-gradient-to-t from-slate-100 via-slate-100/95 to-transparent">
-          {isQuickInputOpen ? (
-            <form
-              onSubmit={handleQuickSubmit}
-              className="pointer-events-auto bg-white rounded-3xl p-3 border border-slate-200 shadow-2xl shadow-slate-900/15 space-y-2.5 animate-slide-up"
-            >
-              <div className="flex items-center gap-2">
-                <input
-                  ref={quickInputRef}
-                  type="text"
-                  value={quickTitle}
-                  onChange={(e) => setQuickTitle(e.target.value)}
-                  placeholder="Что нужно купить..."
-                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
-                />
-                <button
-                  type="button"
-                  onClick={handleExpandToFullSheet}
-                  title="Цена, ссылки, заметка, статус"
-                  aria-label="Добавить с ценой, ссылками и заметкой"
-                  className="w-10 h-10 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 hover:bg-slate-200 transition-colors"
-                >
-                  <SlidersHorizontal className="w-4 h-4" />
-                </button>
-                <button
-                  type="submit"
-                  disabled={!quickTitle.trim()}
-                  aria-label="Добавить"
-                  className="w-10 h-10 rounded-2xl bg-slate-900 text-white flex items-center justify-center shrink-0 hover:bg-slate-800 disabled:opacity-35 transition-all"
-                >
-                  <ArrowUp className="w-5 h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsQuickInputOpen(false)}
-                  aria-label="Закрыть ввод"
-                  className="w-10 h-10 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center shrink-0 hover:bg-slate-200 transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {PRIORITY_OPTIONS.map((p) => {
-                  const meta = PRIORITY_META[p];
-                  const active = quickPriority === p;
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => setQuickPriority(p)}
-                      className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-semibold border transition-all flex items-center justify-center gap-1.5 ${
-                        active
-                          ? meta.chipActiveClass
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          active ? 'bg-white' : meta.dotClass
-                        }`}
-                      />
-                      {meta.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </form>
-          ) : (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleOpenQuickInput}
-                aria-label="Добавить покупку"
-                className="pointer-events-auto h-14 px-5 rounded-full bg-slate-900 text-white font-semibold text-sm shadow-xl shadow-slate-900/25 hover:bg-slate-800 active:scale-95 transition-all flex items-center gap-2"
+      {/* Bottom Smart '+' Action OR Quick Inline Input (hidden for viewer) */}
+      {canEdit && (
+        <div className="fixed bottom-0 inset-x-0 z-30 pointer-events-none">
+          <div className="max-w-lg mx-auto px-4 pb-5 pt-3 bg-gradient-to-t from-slate-100 via-slate-100/95 to-transparent">
+            {isQuickInputOpen ? (
+              <form
+                onSubmit={handleQuickSubmit}
+                className="pointer-events-auto bg-white rounded-3xl p-3 border border-slate-200 shadow-2xl shadow-slate-900/15 space-y-2.5 animate-slide-up"
               >
-                <Plus className="w-5 h-5" />
-                <span>Добавить</span>
-              </button>
-            </div>
-          )}
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={quickInputRef}
+                    type="text"
+                    value={quickTitle}
+                    onChange={(e) => setQuickTitle(e.target.value)}
+                    placeholder="Что нужно купить..."
+                    className="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleExpandToFullSheet}
+                    title="Цена, ссылки, заметка, статус"
+                    aria-label="Добавить с ценой, ссылками и заметкой"
+                    className="w-10 h-10 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 hover:bg-slate-200 transition-colors"
+                  >
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!quickTitle.trim()}
+                    aria-label="Добавить"
+                    className="w-10 h-10 rounded-2xl bg-slate-900 text-white flex items-center justify-center shrink-0 hover:bg-slate-800 disabled:opacity-35 transition-all"
+                  >
+                    <ArrowUp className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsQuickInputOpen(false)}
+                    aria-label="Закрыть ввод"
+                    className="w-10 h-10 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center shrink-0 hover:bg-slate-200 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {PRIORITY_OPTIONS.map((p) => {
+                    const meta = PRIORITY_META[p];
+                    const active = quickPriority === p;
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setQuickPriority(p)}
+                        className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-semibold border transition-all flex items-center justify-center gap-1.5 ${
+                          active
+                            ? meta.chipActiveClass
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            active ? 'bg-white' : meta.dotClass
+                          }`}
+                        />
+                        {meta.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </form>
+            ) : (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleOpenQuickInput}
+                  aria-label="Добавить покупку"
+                  className="pointer-events-auto h-14 px-5 rounded-full bg-slate-900 text-white font-semibold text-sm shadow-xl shadow-slate-900/25 hover:bg-slate-800 active:scale-95 transition-all flex items-center gap-2"
+                >
+                  <Plus className="w-5 h-5" />
+                  <span>Добавить</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Bottom Sheet for rich item creation & editing */}
-      <ItemFormSheet
-        isOpen={sheetOpen}
-        onClose={() => {
-          setSheetOpen(false);
-          setEditingItem(null);
-          setSheetDraftTitle('');
-        }}
-        defaultPriority={quickPriority || defaultPriorityForNew}
-        initialDraftTitle={sheetDraftTitle}
-        editingItem={editingItem}
-        onSave={(data) => {
-          onSaveItem(data);
-          if (
-            !data.id &&
-            priorityFilter !== 'all' &&
-            data.priority !== priorityFilter
-          ) {
-            onNotify?.(`Добавлено в «${PRIORITY_META[data.priority].label}»`);
-          }
-        }}
-        onDelete={onDeleteItem}
-      />
+      {canEdit && (
+        <ItemFormSheet
+          isOpen={sheetOpen}
+          onClose={() => {
+            setSheetOpen(false);
+            setEditingItem(null);
+            setSheetDraftTitle('');
+          }}
+          defaultPriority={quickPriority || defaultPriorityForNew}
+          initialDraftTitle={sheetDraftTitle}
+          editingItem={editingItem}
+          onSave={(data) => {
+            onSaveItem(data);
+            if (
+              !data.id &&
+              priorityFilter !== 'all' &&
+              data.priority !== priorityFilter
+            ) {
+              onNotify?.(`Добавлено в «${PRIORITY_META[data.priority].label}»`);
+            }
+          }}
+          onDelete={onDeleteItem}
+        />
+      )}
     </div>
   );
 }

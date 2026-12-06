@@ -2,9 +2,13 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   ItemLink,
   LargeStatus,
+  ListMemberInfo,
+  ListRole,
   PlanColor,
   PlanIcon,
   Priority,
+  ShareLink,
+  ShareRole,
   ShoppingItem,
   ShoppingList,
 } from '../types';
@@ -121,11 +125,16 @@ export function mapItemRow(row: DbItemRow): ShoppingItem {
   };
 }
 
-export async function fetchWorkspaceData(client: SupabaseClient): Promise<{
+export async function fetchWorkspaceData(
+  client: SupabaseClient,
+  userId: string
+): Promise<{
   lists: ShoppingList[];
   items: ShoppingItem[];
+  rolesByListId: Record<string, ListRole>;
+  memberCountsByListId: Record<string, number>;
 }> {
-  const [listsRes, itemsRes] = await Promise.all([
+  const [listsRes, itemsRes, membersRes] = await Promise.all([
     client
       .from('lists')
       .select('*')
@@ -134,14 +143,35 @@ export async function fetchWorkspaceData(client: SupabaseClient): Promise<{
       .from('items')
       .select('*')
       .order('created_at', { ascending: false }),
+    client.from('list_members').select('list_id, user_id, role'),
   ]);
 
   if (listsRes.error) throw listsRes.error;
   if (itemsRes.error) throw itemsRes.error;
+  if (membersRes.error) throw membersRes.error;
+
+  const rolesByListId: Record<string, ListRole> = {};
+  const memberCountsByListId: Record<string, number> = {};
+
+  for (const row of (membersRes.data ?? []) as {
+    list_id: string;
+    user_id: string;
+    role: string;
+  }[]) {
+    memberCountsByListId[row.list_id] =
+      (memberCountsByListId[row.list_id] ?? 0) + 1;
+    if (row.user_id === userId) {
+      if (row.role === 'owner' || row.role === 'editor' || row.role === 'viewer') {
+        rolesByListId[row.list_id] = row.role;
+      }
+    }
+  }
 
   return {
     lists: ((listsRes.data ?? []) as DbListRow[]).map(mapListRow),
     items: ((itemsRes.data ?? []) as DbItemRow[]).map(mapItemRow),
+    rolesByListId,
+    memberCountsByListId,
   };
 }
 
@@ -293,4 +323,209 @@ export async function clearBoughtItemsInDb(
     .eq('is_bought', true);
 
   if (error) throw error;
+}
+
+interface DbShareLinkRow {
+  id: string;
+  list_id: string;
+  token: string;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+function mapShareLinkRow(row: DbShareLinkRow): ShareLink {
+  return {
+    id: row.id,
+    listId: row.list_id,
+    token: row.token,
+    role: row.role === 'editor' ? 'editor' : 'viewer',
+    isActive: Boolean(row.is_active),
+    createdAt: row.created_at,
+  };
+}
+
+function generateInviteToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '');
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export async function fetchShareDetails(
+  client: SupabaseClient,
+  listId: string,
+  isOwner: boolean
+): Promise<{
+  members: ListMemberInfo[];
+  activeLink: ShareLink | null;
+}> {
+  const membersPromise = client.rpc('get_list_members_with_email', {
+    target_list_id: listId,
+  });
+
+  const linkPromise = isOwner
+    ? client
+        .from('share_links')
+        .select('*')
+        .eq('list_id', listId)
+        .eq('is_active', true)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+    : Promise.resolve({ data: null, error: null });
+
+  const [membersRes, linkRes] = await Promise.all([membersPromise, linkPromise]);
+
+  if (membersRes.error) throw membersRes.error;
+  if (linkRes.error) throw linkRes.error;
+
+  const members: ListMemberInfo[] = ((membersRes.data ?? []) as {
+    user_id: string;
+    email: string | null;
+    username: string | null;
+    role: string;
+    created_at: string;
+  }[]).map((row) => ({
+    userId: row.user_id,
+    email: row.email ?? '',
+    username: row.username ?? undefined,
+    role:
+      row.role === 'owner' || row.role === 'editor' || row.role === 'viewer'
+        ? row.role
+        : 'viewer',
+    createdAt: row.created_at,
+  }));
+
+  const activeLink = linkRes.data
+    ? mapShareLinkRow(linkRes.data as DbShareLinkRow)
+    : null;
+
+  return { members, activeLink };
+}
+
+export async function setShareAccessModeInDb(
+  client: SupabaseClient,
+  listId: string,
+  mode: 'closed' | ShareRole
+): Promise<ShareLink | null> {
+  if (mode === 'closed') {
+    const { error } = await client
+      .from('share_links')
+      .update({ is_active: false })
+      .eq('list_id', listId)
+      .eq('is_active', true);
+
+    if (error) throw error;
+    return null;
+  }
+
+  const { data: existing, error: findErr } = await client
+    .from('share_links')
+    .select('*')
+    .eq('list_id', listId)
+    .eq('is_active', true)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (findErr) throw findErr;
+
+  if (existing) {
+    const { data: updated, error: updErr } = await client
+      .from('share_links')
+      .update({ role: mode })
+      .eq('id', (existing as DbShareLinkRow).id)
+      .select()
+      .single();
+
+    if (updErr) throw updErr;
+    return mapShareLinkRow(updated as DbShareLinkRow);
+  }
+
+  const { data: created, error: insErr } = await client
+    .from('share_links')
+    .insert({
+      list_id: listId,
+      token: generateInviteToken(),
+      role: mode,
+      is_active: true,
+    })
+    .select()
+    .single();
+
+  if (insErr) throw insErr;
+  return mapShareLinkRow(created as DbShareLinkRow);
+}
+
+export async function regenerateShareLinkInDb(
+  client: SupabaseClient,
+  listId: string,
+  role: ShareRole
+): Promise<ShareLink> {
+  const { error: deactErr } = await client
+    .from('share_links')
+    .update({ is_active: false })
+    .eq('list_id', listId)
+    .eq('is_active', true);
+
+  if (deactErr) throw deactErr;
+
+  const { data: created, error: insErr } = await client
+    .from('share_links')
+    .insert({
+      list_id: listId,
+      token: generateInviteToken(),
+      role,
+      is_active: true,
+    })
+    .select()
+    .single();
+
+  if (insErr) throw insErr;
+  return mapShareLinkRow(created as DbShareLinkRow);
+}
+
+export async function updateMemberRoleInDb(
+  client: SupabaseClient,
+  listId: string,
+  userId: string,
+  role: ShareRole
+): Promise<void> {
+  const { error } = await client
+    .from('list_members')
+    .update({ role })
+    .eq('list_id', listId)
+    .eq('user_id', userId);
+
+  if (error) throw error;
+}
+
+export async function removeMemberInDb(
+  client: SupabaseClient,
+  listId: string,
+  userId: string
+): Promise<void> {
+  const { error } = await client
+    .from('list_members')
+    .delete()
+    .eq('list_id', listId)
+    .eq('user_id', userId);
+
+  if (error) throw error;
+}
+
+export async function acceptInviteInDb(
+  client: SupabaseClient,
+  inviteToken: string
+): Promise<string> {
+  const { data, error } = await client.rpc('accept_invite', {
+    invite_token: inviteToken,
+  });
+
+  if (error) throw error;
+  if (typeof data !== 'string' || !data) {
+    throw new Error('Invite link is invalid or inactive');
+  }
+  return data;
 }

@@ -10,15 +10,18 @@ import {
   Plus,
   ShoppingBag,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { PLAN_COLORS } from '../constants';
-import type { ShoppingItem, ShoppingList } from '../types';
+import type { ListRole, ShoppingItem, ShoppingList } from '../types';
 import { formatRub } from '../utils/storage';
 import { PlanIconBadge } from './PlanIconBadge';
 
 interface DashboardScreenProps {
   lists: ShoppingList[];
   items: ShoppingItem[];
+  rolesByListId?: Record<string, ListRole>;
+  memberCountsByListId?: Record<string, number>;
   userLogin?: string;
   isLoading?: boolean;
   onOpenPlan: (listId: string) => void;
@@ -33,6 +36,8 @@ interface DashboardScreenProps {
 export function DashboardScreen({
   lists,
   items,
+  rolesByListId = {},
+  memberCountsByListId = {},
   userLogin,
   isLoading = false,
   onOpenPlan,
@@ -210,6 +215,10 @@ export function DashboardScreen({
             const progressPct =
               stat.total > 0 ? Math.round((stat.bought / stat.total) * 100) : 0;
             const palette = PLAN_COLORS[list.color] ?? PLAN_COLORS.blue;
+            const role: ListRole = rolesByListId[list.id] ?? 'owner';
+            const isOwner = role === 'owner';
+            const membersCount = memberCountsByListId[list.id] ?? 1;
+            const isShared = membersCount > 1 || !isOwner;
 
             return (
               <div
@@ -250,6 +259,16 @@ export function DashboardScreen({
                             {formatRub(stat.totalBudget)}
                           </span>
                         )}
+                        {isShared && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            <Users className="w-3 h-3" />
+                            {role === 'viewer'
+                              ? 'Только просмотр'
+                              : role === 'editor'
+                                ? 'Редактор'
+                                : `Совместный · ${membersCount}`}
+                          </span>
+                        )}
                         {stat.total === 0 && (
                           <span className="text-xs text-slate-400">
                             Пока нет товаров
@@ -259,65 +278,67 @@ export function DashboardScreen({
                     </div>
                   </div>
 
-                  {/* Quick card actions */}
-                  <div
-                    className="flex items-center gap-1 shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onEditPlan(list)}
-                      title="Редактировать план"
-                      aria-label="Редактировать план"
-                      className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                  {/* Quick card actions (owner only) */}
+                  {isOwner && (
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-
-                    {viewMode === 'active' && (
                       <button
                         type="button"
-                        onClick={() => onTogglePin(list.id)}
-                        title={list.isPinned ? 'Открепить' : 'Закрепить сверху'}
-                        aria-label={list.isPinned ? 'Открепить' : 'Закрепить сверху'}
-                        className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
-                          list.isPinned
-                            ? 'text-blue-600 bg-blue-50 hover:bg-blue-100'
-                            : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
-                        }`}
+                        onClick={() => onEditPlan(list)}
+                        title="Редактировать план"
+                        aria-label="Редактировать план"
+                        className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                       >
-                        <Pin
-                          className={`w-4 h-4 ${list.isPinned ? 'fill-blue-600' : ''}`}
-                        />
+                        <Pencil className="w-4 h-4" />
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => onToggleArchive(list.id)}
-                      title={list.isArchived ? 'Вернуть из архива' : 'В архив'}
-                      aria-label={list.isArchived ? 'Вернуть из архива' : 'В архив'}
-                      className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
-                    >
-                      {list.isArchived ? (
-                        <ArchiveRestore className="w-4 h-4" />
-                      ) : (
-                        <Archive className="w-4 h-4" />
+                      {viewMode === 'active' && (
+                        <button
+                          type="button"
+                          onClick={() => onTogglePin(list.id)}
+                          title={list.isPinned ? 'Открепить' : 'Закрепить сверху'}
+                          aria-label={list.isPinned ? 'Открепить' : 'Закрепить сверху'}
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
+                            list.isPinned
+                              ? 'text-blue-600 bg-blue-50 hover:bg-blue-100'
+                              : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <Pin
+                            className={`w-4 h-4 ${list.isPinned ? 'fill-blue-600' : ''}`}
+                          />
+                        </button>
                       )}
-                    </button>
 
-                    {list.isArchived && (
                       <button
                         type="button"
-                        onClick={() => onDeletePlan(list.id)}
-                        title="Удалить навсегда"
-                        aria-label="Удалить навсегда"
-                        className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                        onClick={() => onToggleArchive(list.id)}
+                        title={list.isArchived ? 'Вернуть из архива' : 'В архив'}
+                        aria-label={list.isArchived ? 'Вернуть из архива' : 'В архив'}
+                        className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        {list.isArchived ? (
+                          <ArchiveRestore className="w-4 h-4" />
+                        ) : (
+                          <Archive className="w-4 h-4" />
+                        )}
                       </button>
-                    )}
-                  </div>
+
+                      {list.isArchived && (
+                        <button
+                          type="button"
+                          onClick={() => onDeletePlan(list.id)}
+                          title="Удалить навсегда"
+                          aria-label="Удалить навсегда"
+                          className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Progress row */}

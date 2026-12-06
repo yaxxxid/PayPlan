@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Link2,
   Loader2,
   Lock,
   ShoppingBag,
@@ -65,7 +66,11 @@ function translateAuthError(message: string): string {
   return message;
 }
 
-export function AuthScreen() {
+interface AuthScreenProps {
+  inviteNotice?: boolean;
+}
+
+export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
@@ -147,6 +152,15 @@ export function AuthScreen() {
 
         {/* Auth Card */}
         <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-5">
+          {inviteNotice && (
+            <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-blue-50 border border-blue-200 text-blue-900 text-xs leading-relaxed">
+              <Link2 className="w-4 h-4 shrink-0 mt-0.5 text-blue-600" />
+              <span>
+                Войдите или зарегистрируйтесь, чтобы открыть приглашение в общий план покупок.
+              </span>
+            </div>
+          )}
+
           {/* Mode Switcher */}
           <div className="grid grid-cols-2 p-1 rounded-2xl bg-slate-100">
             <button
