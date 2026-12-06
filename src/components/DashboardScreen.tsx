@@ -2,8 +2,12 @@ import { useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  Bell,
+  BellOff,
+  BellRing,
   ChevronRight,
   Flame,
+  Loader2,
   LogOut,
   Pencil,
   Pin,
@@ -15,6 +19,7 @@ import {
 } from 'lucide-react';
 import { PLAN_COLORS } from '../constants';
 import type { ListRole, ShoppingItem, ShoppingList } from '../types';
+import type { PushToggleStatus } from '../utils/pushNotifications';
 import { formatRub } from '../utils/storage';
 import { PlanIconBadge } from './PlanIconBadge';
 
@@ -26,6 +31,9 @@ interface DashboardScreenProps {
   userDisplayName?: string;
   userLogin?: string;
   isLoading?: boolean;
+  pushStatus: PushToggleStatus;
+  pushBusy?: boolean;
+  onTogglePush: () => void;
   onOpenPlan: (listId: string) => void;
   onCreatePlanClick: () => void;
   onEditPlan: (plan: ShoppingList) => void;
@@ -44,6 +52,9 @@ export function DashboardScreen({
   userDisplayName,
   userLogin,
   isLoading = false,
+  pushStatus,
+  pushBusy = false,
+  onTogglePush,
   onOpenPlan,
   onCreatePlanClick,
   onEditPlan,
@@ -142,6 +153,45 @@ export function DashboardScreen({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {pushStatus !== 'unsupported' && (
+              <button
+                type="button"
+                disabled={pushBusy}
+                onClick={onTogglePush}
+                title={
+                  pushStatus === 'enabled'
+                    ? 'Уведомления включены (нажмите, чтобы выключить)'
+                    : pushStatus === 'blocked'
+                      ? 'Уведомления заблокированы в браузере'
+                      : 'Уведомления выключены (нажмите, чтобы включить)'
+                }
+                aria-label={
+                  pushStatus === 'enabled'
+                    ? 'Уведомления включены'
+                    : pushStatus === 'blocked'
+                      ? 'Уведомления заблокированы в браузере'
+                      : 'Включить уведомления'
+                }
+                className={`w-9 h-9 rounded-xl border transition-all flex items-center justify-center shadow-2xs active:scale-[0.98] disabled:opacity-60 ${
+                  pushStatus === 'enabled'
+                    ? 'bg-blue-50 border-blue-200 text-blue-600 hover:bg-blue-100'
+                    : pushStatus === 'blocked'
+                      ? 'bg-amber-50 border-amber-200 text-amber-600 hover:bg-amber-100'
+                      : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                {pushBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : pushStatus === 'enabled' ? (
+                  <BellRing className="w-4 h-4" />
+                ) : pushStatus === 'blocked' ? (
+                  <BellOff className="w-4 h-4" />
+                ) : (
+                  <Bell className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onEditProfile}

@@ -9,7 +9,7 @@ interface BottomSheetProps {
 }
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+  if (!(target instanceof Element)) return false;
   return Boolean(
     target.closest('button, a, input, textarea, select, [role="button"]')
   );
@@ -168,6 +168,7 @@ export function BottomSheet({
             <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
             <button
               type="button"
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={onClose}
               className="w-9 h-9 -mr-1.5 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-100 active:bg-slate-200 transition-colors"
               aria-label="Закрыть"

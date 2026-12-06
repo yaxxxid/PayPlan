@@ -25,6 +25,12 @@ import {
 } from './lib/payplanApi';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import { extractDisplayName, extractUserLogin } from './utils/auth';
+import {
+  getCurrentPushStatus,
+  subscribeToPush,
+  unsubscribeFromPush,
+  type PushToggleStatus,
+} from './utils/pushNotifications';
 import type {
   ItemLink,
   LargeStatus,
@@ -123,6 +129,8 @@ export function App() {
   const [editingPlan, setEditingPlan] = useState<ShoppingList | null>(null);
   const [isShareSheetOpen, setIsShareSheetOpen] = useState(false);
   const [isProfileSheetOpen, setIsProfileSheetOpen] = useState(false);
+  const [pushStatus, setPushStatus] = useState<PushToggleStatus>('disabled');
+  const [pushBusy, setPushBusy] = useState(false);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -158,6 +166,69 @@ export function App() {
       }
     };
   }, []);
+
+  // Sync Web Push permission & subscription state
+  useEffect(() => {
+    if (!session?.user?.id) {
+      setPushStatus('disabled');
+      return;
+    }
+
+    let active = true;
+    const refreshPush = () => {
+      getCurrentPushStatus().then((status) => {
+        if (active) setPushStatus(status);
+      });
+    };
+
+    refreshPush();
+    window.addEventListener('focus', refreshPush);
+    document.addEventListener('visibilitychange', refreshPush);
+
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refreshPush);
+      document.removeEventListener('visibilitychange', refreshPush);
+    };
+  }, [session?.user?.id]);
+
+  const handleTogglePush = useCallback(async () => {
+    if (!supabase || !session?.user?.id || pushBusy) return;
+
+    if (pushStatus === 'unsupported') {
+      showToast('Push-уведомления не поддерживаются в этом браузере');
+      return;
+    }
+
+    if (pushStatus === 'blocked') {
+      showToast(
+        'Уведомления заблокированы. Разрешите их в настройках браузера для этого сайта.'
+      );
+      return;
+    }
+
+    setPushBusy(true);
+    try {
+      if (pushStatus === 'enabled') {
+        await unsubscribeFromPush(supabase, session.user.id);
+        setPushStatus('disabled');
+        showToast('Уведомления выключены');
+      } else {
+        await subscribeToPush(supabase, session.user.id);
+        setPushStatus('enabled');
+        showToast('Уведомления включены', 'success');
+      }
+    } catch (err) {
+      console.error('[PayPlan Push] toggle error:', err);
+      const nextStatus = await getCurrentPushStatus();
+      setPushStatus(nextStatus);
+      showToast(
+        formatSupabaseError(err, 'Не удалось изменить настройку уведомлений')
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  }, [session?.user?.id, pushBusy, pushStatus, showToast]);
 
   // Save invite token from URL into sessionStorage immediately if present
   useEffect(() => {
@@ -859,6 +930,9 @@ export function App() {
             userDisplayName={extractDisplayName(session.user)}
             userLogin={extractUserLogin(session.user)}
             isLoading={dataLoading}
+            pushStatus={pushStatus}
+            pushBusy={pushBusy}
+            onTogglePush={handleTogglePush}
             onOpenPlan={(id) => setSelectedListId(id)}
             onCreatePlanClick={handleOpenCreatePlan}
             onEditPlan={handleOpenEditPlan}
@@ -899,6 +973,9 @@ export function App() {
           isOpen={isProfileSheetOpen}
           onClose={() => setIsProfileSheetOpen(false)}
           user={session.user}
+          pushStatus={pushStatus}
+          pushBusy={pushBusy}
+          onTogglePush={handleTogglePush}
           onUserUpdated={(updatedUser) =>
             setSession((prev) => (prev ? { ...prev, user: updatedUser } : prev))
           }

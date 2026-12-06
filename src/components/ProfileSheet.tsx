@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
-import { AlertCircle, AtSign, Loader2, Lock, User } from 'lucide-react';
+import {
+  AlertCircle,
+  AtSign,
+  Bell,
+  BellOff,
+  Loader2,
+  Lock,
+  User,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   extractDisplayName,
@@ -9,12 +17,16 @@ import {
   translateAuthError,
   validateLogin,
 } from '../utils/auth';
+import type { PushToggleStatus } from '../utils/pushNotifications';
 import { BottomSheet } from './BottomSheet';
 
 interface ProfileSheetProps {
   isOpen: boolean;
   onClose: () => void;
   user: SupabaseUser;
+  pushStatus: PushToggleStatus;
+  pushBusy?: boolean;
+  onTogglePush: () => void;
   onUserUpdated: (user: SupabaseUser) => void;
   onNotify: (message: string, tone?: 'info' | 'success') => void;
 }
@@ -23,6 +35,9 @@ export function ProfileSheet({
   isOpen,
   onClose,
   user,
+  pushStatus,
+  pushBusy = false,
+  onTogglePush,
   onUserUpdated,
   onNotify,
 }: ProfileSheetProps) {
@@ -290,6 +305,65 @@ export function ProfileSheet({
               </div>
             </div>
           )}
+        </div>
+
+        {/* Notifications toggle */}
+        <div className="pt-2 border-t border-slate-100">
+          <span className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            Уведомления
+          </span>
+          <button
+            type="button"
+            disabled={pushBusy || pushStatus === 'unsupported'}
+            onClick={onTogglePush}
+            className={`w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-left transition-colors ${
+              pushStatus === 'enabled'
+                ? 'border-blue-200 bg-blue-50/70 text-blue-950'
+                : pushStatus === 'blocked'
+                  ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                  : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100/80'
+            } disabled:opacity-60`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              {pushStatus === 'blocked' || pushStatus === 'unsupported' ? (
+                <BellOff className="w-4 h-4 text-amber-600 shrink-0" />
+              ) : (
+                <Bell
+                  className={`w-4 h-4 shrink-0 ${
+                    pushStatus === 'enabled' ? 'text-blue-600' : 'text-slate-400'
+                  }`}
+                />
+              )}
+              <div className="min-w-0">
+                <p className="text-sm font-medium leading-tight">
+                  Push-уведомления
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {pushStatus === 'enabled'
+                    ? 'Включены'
+                    : pushStatus === 'blocked'
+                      ? 'Заблокированы в браузере (разрешите в настройках сайта)'
+                      : pushStatus === 'unsupported'
+                        ? 'Не поддерживаются в этом браузере'
+                        : 'Выключены — нажмите, чтобы включить'}
+                </p>
+              </div>
+            </div>
+
+            {pushBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin text-slate-500 shrink-0" />
+            ) : pushStatus !== 'blocked' && pushStatus !== 'unsupported' ? (
+              <span
+                className={`w-11 h-6 rounded-full p-0.5 transition-colors flex items-center shrink-0 ${
+                  pushStatus === 'enabled'
+                    ? 'bg-blue-600 justify-end'
+                    : 'bg-slate-300 justify-start'
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+              </span>
+            ) : null}
+          </button>
         </div>
 
         <button
