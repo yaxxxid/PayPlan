@@ -109,17 +109,47 @@ function pluralizeRu(
   return many;
 }
 
+function extractErrorInfo(err: unknown): { message: string; details: string } {
+  if (err instanceof Error) {
+    return {
+      message: err.message || 'Unknown error',
+      details: err.stack || String(err),
+    };
+  }
+  if (err && typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    const msg =
+      typeof obj.message === 'string' && obj.message.trim()
+        ? obj.message.trim()
+        : 'Unknown error';
+    let serialized = '';
+    try {
+      serialized = JSON.stringify(obj);
+    } catch {
+      serialized = String(err);
+    }
+    return {
+      message: msg,
+      details: serialized,
+    };
+  }
+  return {
+    message: String(err),
+    details: String(err),
+  };
+}
+
 async function sendWebPushToUsers(
   supabase: SupabaseClient,
   vapid: VapidKeys,
   params: SendPushRequest
-): Promise<{ sent: number; removed: number; failed: number }> {
+): Promise<{ sent: number; removed: number; failed: number; errors: string[] }> {
   const uniqueUserIds = Array.from(
     new Set(params.userIds.filter((id) => typeof id === 'string' && id.trim()))
   );
 
   if (uniqueUserIds.length === 0) {
-    return { sent: 0, removed: 0, failed: 0 };
+    return { sent: 0, removed: 0, failed: 0, errors: [] };
   }
 
   const { data: rows, error } = await supabase
@@ -127,11 +157,14 @@ async function sendWebPushToUsers(
     .select('endpoint, p256dh, auth, user_id')
     .in('user_id', uniqueUserIds);
 
-  if (error) throw error;
+  if (error) {
+    console.error('[PayPlan Worker] push_subscriptions select error:', error);
+    throw error;
+  }
 
   const subscriptions = (rows ?? []) as PushSubscriptionRow[];
   if (subscriptions.length === 0) {
-    return { sent: 0, removed: 0, failed: 0 };
+    return { sent: 0, removed: 0, failed: 0, errors: [] };
   }
 
   const message: PushMessage = {
@@ -151,6 +184,7 @@ async function sendWebPushToUsers(
   let sent = 0;
   let removed = 0;
   let failed = 0;
+  const errors: string[] = [];
   const staleEndpoints: string[] = [];
 
   await Promise.all(
@@ -175,14 +209,15 @@ async function sendWebPushToUsers(
           sent += 1;
         } else {
           failed += 1;
-          console.error(
-            '[PayPlan Worker] Push service error:',
-            res.status,
-            await res.text().catch(() => '')
-          );
+          const bodyText = await res.text().catch(() => '');
+          const errMsg = `HTTP ${res.status}${bodyText ? `: ${bodyText}` : ''}`;
+          errors.push(errMsg);
+          console.error('[PayPlan Worker] Push service error:', errMsg);
         }
       } catch (err) {
         failed += 1;
+        const info = extractErrorInfo(err);
+        errors.push(info.message);
         console.error('[PayPlan Worker] Push send failed:', err);
       }
     })
@@ -202,7 +237,7 @@ async function sendWebPushToUsers(
     }
   }
 
-  return { sent, removed, failed };
+  return { sent, removed, failed, errors };
 }
 
 async function processNotificationQueue(
@@ -541,8 +576,12 @@ export default {
 
         return jsonResponse({ ok: true, ...result });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Internal server error';
-        return jsonResponse({ ok: false, error: msg }, 500);
+        console.error('[PayPlan Worker] /api/push/send error:', err);
+        const info = extractErrorInfo(err);
+        return jsonResponse(
+          { ok: false, error: info.message, details: info.details },
+          500
+        );
       }
     }
 
@@ -567,8 +606,12 @@ export default {
 
         return jsonResponse({ ok: true, ...result });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Internal server error';
-        return jsonResponse({ ok: false, error: msg }, 500);
+        console.error('[PayPlan Worker] /api/push/test error:', err);
+        const info = extractErrorInfo(err);
+        return jsonResponse(
+          { ok: false, error: info.message, details: info.details },
+          500
+        );
       }
     }
 

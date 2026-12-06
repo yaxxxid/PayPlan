@@ -253,21 +253,36 @@ export function App() {
       const data = (await res.json()) as {
         ok?: boolean;
         sent?: number;
+        failed?: number;
+        errors?: string[];
         error?: string;
+        details?: string;
       };
 
       if (!res.ok || !data.ok) {
-        showToast(data.error ?? 'Не удалось отправить тестовый пуш');
+        console.error('[PayPlan Push Test] Server error:', res.status, data);
+        const serverErr = data.error ?? `HTTP ${res.status}`;
+        const detailText =
+          data.details && data.details !== serverErr ? `\n${data.details}` : '';
+        showToast(`Ошибка ${res.status}: ${serverErr}`);
+        window.alert(`Ошибка отправки тест-пуша (${res.status}):\n${serverErr}${detailText}`);
         return;
       }
 
       if ((data.sent ?? 0) > 0) {
         showToast('Тестовый пуш отправлен!', 'success');
+      } else if ((data.failed ?? 0) > 0) {
+        const pushErrors = (data.errors ?? []).join('; ') || 'Неизвестная ошибка доставки';
+        console.error('[PayPlan Push Test] Delivery failed:', data);
+        showToast(`Ошибка доставки пуша: ${pushErrors}`);
+        window.alert(`Ошибка доставки пуша:\n${pushErrors}`);
       } else {
         showToast('Активная подписка не найдена — сначала включите уведомления');
       }
-    } catch {
-      showToast('Не удалось обратиться к /api/push/test');
+    } catch (err) {
+      console.error('[PayPlan Push Test] Fetch error:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Ошибка запроса: ${msg}`);
     } finally {
       setTestPushBusy(false);
     }
