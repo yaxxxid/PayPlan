@@ -6,10 +6,11 @@ create or replace function public.accept_invite(invite_token text)
 returns uuid
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
   v_user_id uuid;
+  v_clean_token text;
   v_link record;
 begin
   v_user_id := auth.uid();
@@ -17,10 +18,15 @@ begin
     raise exception 'Authentication required';
   end if;
 
+  v_clean_token := pg_catalog.btrim(coalesce(invite_token, ''));
+  if v_clean_token !~ '^[a-zA-Z0-9_-]{8,128}$' then
+    raise exception 'Invite link is invalid or inactive';
+  end if;
+
   select sl.list_id, sl.role
   into v_link
   from public.share_links sl
-  where sl.token = trim(invite_token)
+  where sl.token = v_clean_token
     and sl.is_active = true
   limit 1;
 
@@ -48,7 +54,7 @@ returns table (
 language plpgsql
 stable
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 begin
   if auth.uid() is null or not public.is_list_member(target_list_id) then
@@ -79,6 +85,8 @@ end;
 $$;
 
 -- 3. Права на выполнение RPC-функций и Realtime для lists, items и list_members
+revoke all on function public.accept_invite(text) from public, anon;
+revoke all on function public.get_list_members_with_email(uuid) from public, anon;
 grant execute on function public.accept_invite(text) to authenticated;
 grant execute on function public.get_list_members_with_email(uuid) to authenticated;
 

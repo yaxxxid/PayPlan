@@ -63,19 +63,74 @@ const VALID_ICONS = new Set<PlanIcon>([
 
 const VALID_PRIORITIES = new Set<Priority>(['today', 'planned', 'low']);
 const VALID_STATUSES = new Set<LargeStatus>(['research', 'saving', 'ready']);
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INVITE_TOKEN_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
+const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
+
+export function assertUuid(value: string, fieldName = 'id'): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!UUID_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${fieldName} format`);
+  }
+  return trimmed;
+}
+
+export function sanitizeInviteToken(rawToken: string): string {
+  const trimmed = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!INVITE_TOKEN_REGEX.test(trimmed)) {
+    throw new Error('Invite link is invalid or inactive');
+  }
+  return trimmed;
+}
+
+export function sanitizeHttpUrl(rawUrl: string): string | null {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeLinks(links: ItemLink[]): ItemLink[] {
+  if (!Array.isArray(links)) return [];
+  const safe: ItemLink[] = [];
+  for (let i = 0; i < links.length && safe.length < 20; i += 1) {
+    const entry = links[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const safeUrl = sanitizeHttpUrl(String(entry.url ?? ''));
+    if (!safeUrl) continue;
+    const label =
+      typeof entry.label === 'string' ? entry.label.trim().slice(0, 120) : '';
+    const id =
+      typeof entry.id === 'string' && entry.id.trim()
+        ? entry.id.trim().slice(0, 64)
+        : `link-${safe.length}`;
+    safe.push({ id, label, url: safeUrl });
+  }
+  return safe;
+}
 
 function parseLinks(raw: unknown): ItemLink[] {
   if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(
-      (entry): entry is Record<string, unknown> =>
-        typeof entry === 'object' && entry !== null && typeof (entry as Record<string, unknown>).url === 'string'
+  return sanitizeLinks(
+    raw.filter(
+      (entry): entry is ItemLink =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        typeof (entry as Record<string, unknown>).url === 'string'
     )
-    .map((entry, idx) => ({
-      id: typeof entry.id === 'string' && entry.id ? entry.id : `link-${idx}`,
-      label: typeof entry.label === 'string' ? entry.label : '',
-      url: String(entry.url),
-    }));
+  );
 }
 
 export function mapListRow(row: DbListRow): ShoppingList {
@@ -137,6 +192,7 @@ export async function fetchWorkspaceData(
   memberCountsByListId: Record<string, number>;
   membersByListId: Record<string, ListMemberState[]>;
 }> {
+  const safeUserId = assertUuid(userId, 'userId');
   const [listsRes, itemsRes, initialMembersRes] = await Promise.all([
     client
       .from('lists')
@@ -196,7 +252,7 @@ export async function fetchWorkspaceData(
       inStoreUntil: row.in_store_until ?? null,
     });
 
-    if (row.user_id === userId) {
+    if (row.user_id === safeUserId) {
       rolesByListId[row.list_id] = validRole;
     }
   }
@@ -220,6 +276,7 @@ export async function createListInDb(
     isPinned: boolean;
   }
 ): Promise<ShoppingList> {
+  const safeUserId = assertUuid(userId, 'userId');
   const { data: row, error } = await client
     .from('lists')
     .insert({
@@ -228,7 +285,7 @@ export async function createListInDb(
       icon: data.icon,
       is_pinned: data.isPinned,
       is_archived: false,
-      owner_id: userId,
+      owner_id: safeUserId,
     })
     .select()
     .single();
@@ -248,6 +305,7 @@ export async function updateListInDb(
     isArchived: boolean;
   }>
 ): Promise<ShoppingList> {
+  const safeListId = assertUuid(listId, 'listId');
   const dbPatch: Record<string, unknown> = {};
   if (patch.title !== undefined) dbPatch.title = patch.title;
   if (patch.color !== undefined) dbPatch.color = patch.color;
@@ -258,7 +316,7 @@ export async function updateListInDb(
   const { data: row, error } = await client
     .from('lists')
     .update(dbPatch)
-    .eq('id', listId)
+    .eq('id', safeListId)
     .select()
     .single();
 
@@ -270,7 +328,8 @@ export async function deleteListInDb(
   client: SupabaseClient,
   listId: string
 ): Promise<void> {
-  const { error } = await client.from('lists').delete().eq('id', listId);
+  const safeListId = assertUuid(listId, 'listId');
+  const { error } = await client.from('lists').delete().eq('id', safeListId);
   if (error) throw error;
 }
 
@@ -286,16 +345,18 @@ export async function createItemInDb(
     note?: string;
   }
 ): Promise<ShoppingItem> {
+  const safeListId = assertUuid(listId, 'listId');
+  const safeLinks = sanitizeLinks(data.links);
   const { data: row, error } = await client
     .from('items')
     .insert({
-      list_id: listId,
+      list_id: safeListId,
       title: data.title,
       level: 'quick',
       priority: data.priority,
       status: data.status ?? null,
       price: data.price ?? null,
-      links: data.links,
+      links: safeLinks,
       note: data.note ?? null,
       is_bought: false,
     })
@@ -319,19 +380,20 @@ export async function updateItemInDb(
     isBought: boolean;
   }>
 ): Promise<ShoppingItem> {
+  const safeItemId = assertUuid(itemId, 'itemId');
   const dbPatch: Record<string, unknown> = {};
   if (patch.title !== undefined) dbPatch.title = patch.title;
   if (patch.priority !== undefined) dbPatch.priority = patch.priority;
   if (patch.status !== undefined) dbPatch.status = patch.status;
   if (patch.price !== undefined) dbPatch.price = patch.price;
-  if (patch.links !== undefined) dbPatch.links = patch.links;
+  if (patch.links !== undefined) dbPatch.links = sanitizeLinks(patch.links);
   if (patch.note !== undefined) dbPatch.note = patch.note;
   if (patch.isBought !== undefined) dbPatch.is_bought = patch.isBought;
 
   const { data: row, error } = await client
     .from('items')
     .update(dbPatch)
-    .eq('id', itemId)
+    .eq('id', safeItemId)
     .select()
     .single();
 
@@ -343,7 +405,8 @@ export async function deleteItemInDb(
   client: SupabaseClient,
   itemId: string
 ): Promise<void> {
-  const { error } = await client.from('items').delete().eq('id', itemId);
+  const safeItemId = assertUuid(itemId, 'itemId');
+  const { error } = await client.from('items').delete().eq('id', safeItemId);
   if (error) throw error;
 }
 
@@ -351,10 +414,11 @@ export async function clearBoughtItemsInDb(
   client: SupabaseClient,
   listId: string
 ): Promise<void> {
+  const safeListId = assertUuid(listId, 'listId');
   const { error } = await client
     .from('items')
     .delete()
-    .eq('list_id', listId)
+    .eq('list_id', safeListId)
     .eq('is_bought', true);
 
   if (error) throw error;
@@ -395,15 +459,16 @@ export async function fetchShareDetails(
   members: ListMemberInfo[];
   activeLink: ShareLink | null;
 }> {
+  const safeListId = assertUuid(listId, 'listId');
   const membersPromise = client.rpc('get_list_members_with_email', {
-    target_list_id: listId,
+    target_list_id: safeListId,
   });
 
   const linkPromise = isOwner
     ? client
         .from('share_links')
         .select('*')
-        .eq('list_id', listId)
+        .eq('list_id', safeListId)
         .eq('is_active', true)
         .order('created_at', { ascending: false })
         .limit(1)
@@ -444,11 +509,12 @@ export async function setShareAccessModeInDb(
   listId: string,
   mode: 'closed' | ShareRole
 ): Promise<ShareLink | null> {
+  const safeListId = assertUuid(listId, 'listId');
   if (mode === 'closed') {
     const { error } = await client
       .from('share_links')
       .update({ is_active: false })
-      .eq('list_id', listId)
+      .eq('list_id', safeListId)
       .eq('is_active', true);
 
     if (error) throw error;
@@ -458,7 +524,7 @@ export async function setShareAccessModeInDb(
   const { data: existing, error: findErr } = await client
     .from('share_links')
     .select('*')
-    .eq('list_id', listId)
+    .eq('list_id', safeListId)
     .eq('is_active', true)
     .order('created_at', { ascending: false })
     .limit(1)
@@ -481,7 +547,7 @@ export async function setShareAccessModeInDb(
   const { data: created, error: insErr } = await client
     .from('share_links')
     .insert({
-      list_id: listId,
+      list_id: safeListId,
       token: generateInviteToken(),
       role: mode,
       is_active: true,
@@ -498,10 +564,11 @@ export async function regenerateShareLinkInDb(
   listId: string,
   role: ShareRole
 ): Promise<ShareLink> {
+  const safeListId = assertUuid(listId, 'listId');
   const { error: deactErr } = await client
     .from('share_links')
     .update({ is_active: false })
-    .eq('list_id', listId)
+    .eq('list_id', safeListId)
     .eq('is_active', true);
 
   if (deactErr) throw deactErr;
@@ -509,7 +576,7 @@ export async function regenerateShareLinkInDb(
   const { data: created, error: insErr } = await client
     .from('share_links')
     .insert({
-      list_id: listId,
+      list_id: safeListId,
       token: generateInviteToken(),
       role,
       is_active: true,
@@ -527,11 +594,13 @@ export async function updateMemberRoleInDb(
   userId: string,
   role: ShareRole
 ): Promise<void> {
+  const safeListId = assertUuid(listId, 'listId');
+  const safeUserId = assertUuid(userId, 'userId');
   const { error } = await client
     .from('list_members')
     .update({ role })
-    .eq('list_id', listId)
-    .eq('user_id', userId);
+    .eq('list_id', safeListId)
+    .eq('user_id', safeUserId);
 
   if (error) throw error;
 }
@@ -541,11 +610,13 @@ export async function removeMemberInDb(
   listId: string,
   userId: string
 ): Promise<void> {
+  const safeListId = assertUuid(listId, 'listId');
+  const safeUserId = assertUuid(userId, 'userId');
   const { error } = await client
     .from('list_members')
     .delete()
-    .eq('list_id', listId)
-    .eq('user_id', userId);
+    .eq('list_id', safeListId)
+    .eq('user_id', safeUserId);
 
   if (error) throw error;
 }
@@ -554,8 +625,9 @@ export async function acceptInviteInDb(
   client: SupabaseClient,
   inviteToken: string
 ): Promise<string> {
+  const safeToken = sanitizeInviteToken(inviteToken);
   const { data, error } = await client.rpc('accept_invite', {
-    invite_token: inviteToken,
+    invite_token: safeToken,
   });
 
   if (error) throw error;
@@ -571,8 +643,10 @@ export async function setInStoreModeInDb(
   userId: string,
   active: boolean
 ): Promise<string | null> {
+  const safeListId = assertUuid(listId, 'listId');
+  const safeUserId = assertUuid(userId, 'userId');
   const { data, error } = await client.rpc('set_in_store_mode', {
-    target_list_id: listId,
+    target_list_id: safeListId,
     is_active: active,
   });
 
@@ -585,8 +659,8 @@ export async function setInStoreModeInDb(
   const { error: updErr } = await client
     .from('list_members')
     .update({ in_store_until: until })
-    .eq('list_id', listId)
-    .eq('user_id', userId);
+    .eq('list_id', safeListId)
+    .eq('user_id', safeUserId);
 
   if (updErr) throw updErr;
   return until;
@@ -598,13 +672,31 @@ export async function sendPushNotification(params: {
   body: string;
   url?: string;
   tag?: string;
+  accessToken?: string;
 }): Promise<void> {
-  if (params.userIds.length === 0) return;
+  const safeUserIds = Array.from(
+    new Set(params.userIds.map((id) => id.trim()).filter((id) => isUuid(id)))
+  );
+  if (safeUserIds.length === 0) return;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (params.accessToken) {
+    headers.Authorization = `Bearer ${params.accessToken}`;
+  }
+
   try {
     const res = await fetch('/api/push/send', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({
+        userIds: safeUserIds,
+        title: params.title,
+        body: params.body,
+        url: params.url,
+        tag: params.tag,
+      }),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
@@ -621,22 +713,33 @@ export async function enqueueItemNotificationInDb(
   userId: string,
   itemTitle: string
 ): Promise<void> {
+  const safeListId = assertUuid(listId, 'listId');
+  const safeUserId = assertUuid(userId, 'userId');
+  const safeTitle = itemTitle.trim().slice(0, 500);
+  if (!safeTitle) return;
+
+  const { error: rpcErr } = await client.rpc('enqueue_item_notification', {
+    target_list_id: safeListId,
+    p_item_title: safeTitle,
+  });
+  if (!rpcErr) return;
+
+  // Fallback if the enqueue_item_notification RPC is not yet deployed in DB
   const sendAfter = new Date(Date.now() + 3 * 60 * 1000).toISOString();
 
-  // Push back existing unsent queue items for this list so they group into one push
   const { error: updErr } = await client
     .from('notification_queue')
     .update({ send_after: sendAfter })
-    .eq('list_id', listId);
+    .eq('list_id', safeListId);
 
   if (updErr) {
     console.warn('[PayPlan Queue] update send_after failed:', updErr);
   }
 
   const { error: insErr } = await client.from('notification_queue').insert({
-    list_id: listId,
-    author_id: userId,
-    item_title: itemTitle,
+    list_id: safeListId,
+    author_id: safeUserId,
+    item_title: safeTitle,
     send_after: sendAfter,
   });
 
@@ -655,10 +758,11 @@ export async function fetchNotificationSettings(
   client: SupabaseClient,
   userId: string
 ): Promise<NotificationSettings> {
+  const safeUserId = assertUuid(userId, 'userId');
   const { data, error } = await client
     .from('notification_settings')
     .select('digest_enabled, digest_days, digest_time, timezone, list_ids')
-    .eq('user_id', userId)
+    .eq('user_id', safeUserId)
     .maybeSingle();
 
   if (error) throw error;
@@ -686,11 +790,18 @@ export async function fetchNotificationSettings(
     digestEnabled: Boolean(row.digest_enabled),
     digestDays:
       Array.isArray(row.digest_days) && row.digest_days.length > 0
-        ? row.digest_days
+        ? row.digest_days.filter(
+            (d) => Number.isInteger(d) && d >= 0 && d <= 6
+          )
         : [1, 2, 3, 4, 5, 6, 0],
-    digestTime: row.digest_time?.trim() || '18:00',
+    digestTime:
+      row.digest_time && TIME_HHMM_REGEX.test(row.digest_time.trim())
+        ? row.digest_time.trim()
+        : '18:00',
     timezone: browserTz,
-    listIds: Array.isArray(row.list_ids) ? row.list_ids : [],
+    listIds: Array.isArray(row.list_ids)
+      ? row.list_ids.filter((id) => isUuid(id))
+      : [],
   };
 }
 
@@ -699,15 +810,30 @@ export async function saveNotificationSettings(
   userId: string,
   settings: NotificationSettings
 ): Promise<void> {
+  const safeUserId = assertUuid(userId, 'userId');
   const browserTz = getBrowserTimezone();
+  const safeDays = Array.from(
+    new Set(
+      (settings.digestDays ?? []).filter(
+        (d) => Number.isInteger(d) && d >= 0 && d <= 6
+      )
+    )
+  );
+  const safeTime = TIME_HHMM_REGEX.test((settings.digestTime ?? '').trim())
+    ? settings.digestTime.trim()
+    : '18:00';
+  const safeListIds = Array.from(
+    new Set((settings.listIds ?? []).filter((id) => isUuid(id)))
+  );
+
   const { error } = await client.from('notification_settings').upsert(
     {
-      user_id: userId,
-      digest_enabled: settings.digestEnabled,
-      digest_days: settings.digestDays,
-      digest_time: settings.digestTime || '18:00',
+      user_id: safeUserId,
+      digest_enabled: Boolean(settings.digestEnabled),
+      digest_days: safeDays,
+      digest_time: safeTime,
       timezone: browserTz,
-      list_ids: settings.listIds,
+      list_ids: safeListIds,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'user_id' }

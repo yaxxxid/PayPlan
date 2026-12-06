@@ -310,6 +310,7 @@ export function App() {
           body: `${myName} в магазине — можно докинуть, если что-то забыли`,
           url: '/',
           tag: `in-store-${selectedListId}`,
+          accessToken: session.access_token,
         });
         showToast('Режим «Я в магазине» включён на 1 час', 'success');
       } else {
@@ -1054,6 +1055,7 @@ export function App() {
             body: `${myName}: срочно добавить «${data.title}»`,
             url: '/',
             tag: `urgent-${selectedListId}`,
+            accessToken: session.access_token,
           });
         } else if (inStoreOtherIds.length > 0) {
           void sendPushNotification({
@@ -1062,6 +1064,7 @@ export function App() {
             body: `${myName} добавил(а): ${data.title}`,
             url: '/',
             tag: `in-store-add-${selectedListId}`,
+            accessToken: session.access_token,
           });
         } else if (data.priority === 'today') {
           enqueueItemNotificationInDb(

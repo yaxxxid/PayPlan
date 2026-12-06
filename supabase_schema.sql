@@ -52,13 +52,13 @@ create index if not exists idx_items_list_id on public.items(list_id);
 create index if not exists idx_list_members_user_id on public.list_members(user_id);
 create index if not exists idx_share_links_list_id on public.share_links(list_id);
 
--- 2. Вспомогательные функции для RLS (без рекурсии)
+-- 2. Вспомогательные функции для RLS (без рекурсии и с защищенным search_path)
 create or replace function public.is_list_member(target_list_id uuid)
 returns boolean
 language sql
 stable
 security definer
-set search_path = public
+set search_path = ''
 as $$
   select exists (
     select 1
@@ -73,7 +73,7 @@ returns text
 language sql
 stable
 security definer
-set search_path = public
+set search_path = ''
 as $$
   select lm.role
   from public.list_members lm
@@ -87,7 +87,7 @@ create or replace function public.handle_new_list()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 begin
   insert into public.list_members (list_id, user_id, role)
@@ -200,6 +200,8 @@ create policy "share_links_delete_owner"
 -- 5. Права и Realtime для lists и items
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on public.lists, public.items, public.list_members, public.share_links to authenticated;
+revoke all on function public.is_list_member(uuid) from public, anon;
+revoke all on function public.get_list_role(uuid) from public, anon;
 grant execute on function public.is_list_member(uuid) to authenticated;
 grant execute on function public.get_list_role(uuid) to authenticated;
 

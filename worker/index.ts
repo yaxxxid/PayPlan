@@ -139,13 +139,84 @@ function extractErrorInfo(err: unknown): { message: string; details: string } {
   };
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_TAG_REGEX = /^[a-zA-Z0-9._-]{1,64}$/;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
+
+export function sanitizePushUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '/';
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) {
+    return '/';
+  }
+  return trimmed.slice(0, 256);
+}
+
+async function authenticateCaller(
+  request: Request,
+  supabase: SupabaseClient
+): Promise<{ id: string } | null> {
+  const authHeader = request.headers.get('Authorization') ?? '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const token = match[1].trim();
+  if (!token) return null;
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user?.id || !isUuid(data.user.id)) {
+    return null;
+  }
+  return { id: data.user.id };
+}
+
+async function getAuthorizedCoMemberIds(
+  supabase: SupabaseClient,
+  callerId: string
+): Promise<Set<string>> {
+  const { data: callerLists, error: clErr } = await supabase
+    .from('list_members')
+    .select('list_id')
+    .eq('user_id', callerId);
+
+  if (clErr) throw clErr;
+
+  const listIds = ((callerLists ?? []) as { list_id: string }[])
+    .map((r) => r.list_id)
+    .filter((id) => isUuid(id));
+
+  const allowed = new Set<string>([callerId]);
+  if (listIds.length === 0) return allowed;
+
+  const { data: coMembers, error: cmErr } = await supabase
+    .from('list_members')
+    .select('user_id')
+    .in('list_id', listIds);
+
+  if (cmErr) throw cmErr;
+
+  for (const row of (coMembers ?? []) as { user_id: string }[]) {
+    if (isUuid(row.user_id)) {
+      allowed.add(row.user_id.toLowerCase());
+    }
+  }
+  return allowed;
+}
+
 async function sendWebPushToUsers(
   supabase: SupabaseClient,
   vapid: VapidKeys,
   params: SendPushRequest
 ): Promise<{ sent: number; removed: number; failed: number; errors: string[] }> {
   const uniqueUserIds = Array.from(
-    new Set(params.userIds.filter((id) => typeof id === 'string' && id.trim()))
+    new Set(
+      params.userIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => isUuid(id))
+    )
   );
 
   if (uniqueUserIds.length === 0) {
@@ -552,8 +623,17 @@ export default {
 
     if (url.pathname === '/api/push/send' && request.method === 'POST') {
       try {
-        const body = (await request.json()) as Partial<SendPushRequest>;
+        const supabase = createAdminSupabase(env);
+        const caller = await authenticateCaller(request, supabase);
+        if (!caller) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+
+        const body = (await request.json().catch(() => null)) as
+          | Partial<SendPushRequest>
+          | null;
         if (
+          !body ||
           !Array.isArray(body.userIds) ||
           typeof body.title !== 'string' ||
           typeof body.body !== 'string'
@@ -564,14 +644,60 @@ export default {
           );
         }
 
-        const supabase = createAdminSupabase(env);
+        const rawUserIds = body.userIds;
+        if (rawUserIds.length === 0 || rawUserIds.length > 100) {
+          return jsonResponse(
+            { error: 'userIds must contain between 1 and 100 UUIDs' },
+            400
+          );
+        }
+
+        const normalizedUserIds: string[] = [];
+        for (const id of rawUserIds) {
+          if (!isUuid(id)) {
+            return jsonResponse(
+              { error: 'Invalid userIds: expected UUID array' },
+              400
+            );
+          }
+          normalizedUserIds.push(id.trim().toLowerCase());
+        }
+
+        const allowedRecipients = await getAuthorizedCoMemberIds(
+          supabase,
+          caller.id.toLowerCase()
+        );
+        const unauthorizedTarget = normalizedUserIds.some(
+          (id) => !allowedRecipients.has(id)
+        );
+        if (unauthorizedTarget) {
+          return jsonResponse(
+            { error: 'Forbidden: recipient does not share a list with caller' },
+            403
+          );
+        }
+
+        const safeTitle = body.title.trim().slice(0, 120);
+        const safeBody = body.body.trim().slice(0, 500);
+        if (!safeTitle || !safeBody) {
+          return jsonResponse(
+            { error: 'title and body must be non-empty' },
+            400
+          );
+        }
+
+        const safeTag =
+          typeof body.tag === 'string' && SAFE_TAG_REGEX.test(body.tag.trim())
+            ? body.tag.trim()
+            : undefined;
+
         const vapid = getVapidKeys(env);
         const result = await sendWebPushToUsers(supabase, vapid, {
-          userIds: body.userIds,
-          title: body.title,
-          body: body.body,
-          url: body.url,
-          tag: body.tag,
+          userIds: normalizedUserIds,
+          title: safeTitle,
+          body: safeBody,
+          url: sanitizePushUrl(body.url),
+          tag: safeTag,
         });
 
         return jsonResponse({ ok: true, ...result });
@@ -587,14 +713,27 @@ export default {
 
     if (url.pathname === '/api/push/test' && request.method === 'POST') {
       try {
-        const body = (await request.json()) as { userId?: string };
-        const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
-
-        if (!userId) {
-          return jsonResponse({ error: 'Expected { userId }' }, 400);
+        const supabase = createAdminSupabase(env);
+        const caller = await authenticateCaller(request, supabase);
+        if (!caller) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
         }
 
-        const supabase = createAdminSupabase(env);
+        const body = (await request.json().catch(() => null)) as
+          | { userId?: unknown }
+          | null;
+        if (!body || !isUuid(body.userId)) {
+          return jsonResponse({ error: 'Expected valid UUID { userId }' }, 400);
+        }
+        const userId = body.userId.trim().toLowerCase();
+
+        if (caller.id.toLowerCase() !== userId) {
+          return jsonResponse(
+            { error: 'Forbidden: can only send test push to yourself' },
+            403
+          );
+        }
+
         const vapid = getVapidKeys(env);
         const result = await sendWebPushToUsers(supabase, vapid, {
           userIds: [userId],

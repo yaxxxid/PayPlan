@@ -28,17 +28,56 @@ create policy "notification_queue_insert_member"
   );
 
 drop policy if exists "notification_queue_update_member" on public.notification_queue;
-create policy "notification_queue_update_member"
-  on public.notification_queue for update
-  using (public.get_list_role(list_id) in ('owner', 'editor'))
-  with check (public.get_list_role(list_id) in ('owner', 'editor'));
 
 drop policy if exists "notification_queue_select_own" on public.notification_queue;
 create policy "notification_queue_select_own"
   on public.notification_queue for select
   using (public.is_list_member(list_id));
 
-grant select, insert, update on public.notification_queue to authenticated;
+revoke update on public.notification_queue from authenticated;
+grant select, insert on public.notification_queue to authenticated;
+
+create or replace function public.enqueue_item_notification(
+  target_list_id uuid,
+  p_item_title text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid;
+  v_title text;
+  v_send_after timestamptz;
+begin
+  v_user_id := auth.uid();
+  if v_user_id is null then
+    raise exception 'Authentication required';
+  end if;
+
+  if public.get_list_role(target_list_id) not in ('owner', 'editor') then
+    raise exception 'Access denied';
+  end if;
+
+  v_title := pg_catalog.left(pg_catalog.btrim(coalesce(p_item_title, '')), 500);
+  if v_title = '' then
+    return;
+  end if;
+
+  v_send_after := pg_catalog.now() + interval '3 minutes';
+
+  update public.notification_queue
+  set send_after = v_send_after
+  where list_id = target_list_id;
+
+  insert into public.notification_queue (list_id, author_id, item_title, send_after)
+  values (target_list_id, v_user_id, v_title, v_send_after);
+end;
+$$;
+
+revoke all on function public.enqueue_item_notification(uuid, text) from public, anon;
+grant execute on function public.enqueue_item_notification(uuid, text) to authenticated;
 
 -- 2. Настройки дайджеста «По пути домой» и статуса «Я в магазине»
 create table if not exists public.notification_settings (
@@ -94,7 +133,7 @@ create or replace function public.set_in_store_mode(
 returns timestamptz
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
   v_user_id uuid;
@@ -110,7 +149,7 @@ begin
   end if;
 
   v_until := case
-    when is_active then now() + interval '1 hour'
+    when is_active then pg_catalog.now() + interval '1 hour'
     else null
   end;
 
@@ -123,6 +162,7 @@ begin
 end;
 $$;
 
+revoke all on function public.set_in_store_mode(uuid, boolean) from public, anon;
 grant execute on function public.set_in_store_mode(uuid, boolean) to authenticated;
 
 notify pgrst, 'reload schema';
