@@ -158,7 +158,6 @@ export async function subscribeToPush(
       endpoint,
       p256dh,
       auth,
-      updated_at: new Date().toISOString(),
     },
     { onConflict: 'endpoint' }
   );
