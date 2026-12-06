@@ -300,7 +300,7 @@ async function processNotificationQueue(
   }
 
   for (const [listId, listRows] of groupedByList.entries()) {
-    const listTitle = listTitleById.get(listId) ?? 'PayPlan';
+    const listTitle = listTitleById.get(listId) ?? 'Незабудь';
     const memberIds = membersByList.get(listId) ?? [];
 
     for (const recipientId of memberIds) {
@@ -617,6 +617,17 @@ export default {
 
     if (url.pathname.startsWith('/api/')) {
       return jsonResponse({ error: 'Not found' }, 404);
+    }
+
+    if (url.pathname === '/version.json') {
+      const assetRes = await env.ASSETS.fetch(request);
+      const headers = new Headers(assetRes.headers);
+      headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+      return new Response(assetRes.body, {
+        status: assetRes.status,
+        statusText: assetRes.statusText,
+        headers,
+      });
     }
 
     return env.ASSETS.fetch(request);

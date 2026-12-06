@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { AlertTriangle, Database, Loader2 } from 'lucide-react';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { AuthScreen } from './components/AuthScreen';
 import { CreatePlanSheet } from './components/CreatePlanSheet';
 import { DashboardScreen } from './components/DashboardScreen';
@@ -27,6 +28,7 @@ import {
   type DbListRow,
 } from './lib/payplanApi';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
+import { useAppUpdate } from './utils/appUpdate';
 import { extractDisplayName, extractUserLogin } from './utils/auth';
 import {
   getCurrentPushStatus,
@@ -146,6 +148,12 @@ export function App() {
   const [pushBusy, setPushBusy] = useState(false);
   const [inStoreBusy, setInStoreBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const {
+    hasUpdate: hasAppUpdate,
+    updating: appUpdating,
+    applyUpdate: handleApplyAppUpdate,
+    dismissUpdate: handleDismissAppUpdate,
+  } = useAppUpdate();
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -287,7 +295,7 @@ export function App() {
 
       if (nextActive) {
         const planTitle =
-          lists.find((l) => l.id === selectedListId)?.title ?? 'PayPlan';
+          lists.find((l) => l.id === selectedListId)?.title ?? 'Незабудь';
         const myName =
           extractDisplayName(session.user) ||
           extractUserLogin(session.user) ||
@@ -1023,7 +1031,7 @@ export function App() {
       if (session?.user?.id) {
         const currentUserId = session.user.id;
         const planTitle =
-          lists.find((l) => l.id === selectedListId)?.title ?? 'PayPlan';
+          lists.find((l) => l.id === selectedListId)?.title ?? 'Незабудь';
         const myName =
           extractDisplayName(session.user) ||
           extractUserLogin(session.user) ||
@@ -1251,6 +1259,13 @@ export function App() {
           onNotify={showToast}
         />
       )}
+
+      <AppUpdateBanner
+        visible={hasAppUpdate}
+        updating={appUpdating}
+        onUpdate={handleApplyAppUpdate}
+        onDismiss={handleDismissAppUpdate}
+      />
 
       <Toast
         message={toast?.message ?? null}

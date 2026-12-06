@@ -136,7 +136,7 @@ export function DashboardScreen({
                 <ShoppingBag className="w-4 h-4" />
               </span>
               <h1 className="text-xl font-bold tracking-tight text-slate-900">
-                PayPlan
+                Незабудь
               </h1>
             </div>
             <button

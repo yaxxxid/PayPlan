@@ -1,12 +1,41 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const APP_BUILD_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+function appVersionPlugin(): Plugin {
+  const payload = JSON.stringify({ buildId: APP_BUILD_ID });
+
+  return {
+    name: 'app-version-json',
+    configureServer(server) {
+      server.middlewares.use('/version.json', (_req, res) => {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.end(payload);
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: payload,
+      });
+    },
+  };
+}
+
 export default defineConfig({
+  define: {
+    __APP_BUILD_ID__: JSON.stringify(APP_BUILD_ID),
+  },
   plugins: [
     react(),
     tailwindcss(),
+    appVersionPlugin(),
     VitePWA({
       strategies: 'injectManifest',
       srcDir: 'public',
@@ -22,8 +51,8 @@ export default defineConfig({
         'pwa-512x512.png',
       ],
       manifest: {
-        name: 'PayPlan — Семейный планировщик покупок',
-        short_name: 'PayPlan',
+        name: 'Незабудь — Семейный планировщик покупок',
+        short_name: 'Незабудь',
         description:
           'Семейный планировщик покупок с совместным доступом и синхронизацией',
         start_url: '/',
