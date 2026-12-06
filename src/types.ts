@@ -76,3 +76,17 @@ export interface AppState {
   lists: ShoppingList[];
   items: ShoppingItem[];
 }
+
+export interface ListMemberState {
+  userId: string;
+  role: ListRole;
+  inStoreUntil: string | null;
+}
+
+export interface NotificationSettings {
+  digestEnabled: boolean;
+  digestDays: number[];
+  digestTime: string;
+  timezone: string;
+  listIds: string[];
+}

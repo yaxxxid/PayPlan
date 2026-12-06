@@ -5,12 +5,18 @@ import {
   AtSign,
   Bell,
   BellOff,
+  Clock,
   Loader2,
   Lock,
-  Send,
   User,
 } from 'lucide-react';
+import {
+  fetchNotificationSettings,
+  getBrowserTimezone,
+  saveNotificationSettings,
+} from '../lib/payplanApi';
 import { supabase } from '../lib/supabase';
+import type { NotificationSettings, ShoppingList } from '../types';
 import {
   extractDisplayName,
   extractUserLogin,
@@ -21,15 +27,24 @@ import {
 import type { PushToggleStatus } from '../utils/pushNotifications';
 import { BottomSheet } from './BottomSheet';
 
+const DIGEST_WEEKDAYS: { id: number; label: string }[] = [
+  { id: 1, label: 'Пн' },
+  { id: 2, label: 'Вт' },
+  { id: 3, label: 'Ср' },
+  { id: 4, label: 'Чт' },
+  { id: 5, label: 'Пт' },
+  { id: 6, label: 'Сб' },
+  { id: 0, label: 'Вс' },
+];
+
 interface ProfileSheetProps {
   isOpen: boolean;
   onClose: () => void;
   user: SupabaseUser;
+  lists: ShoppingList[];
   pushStatus: PushToggleStatus;
   pushBusy?: boolean;
-  testPushBusy?: boolean;
   onTogglePush: () => void;
-  onTestPush: () => void;
   onUserUpdated: (user: SupabaseUser) => void;
   onNotify: (message: string, tone?: 'info' | 'success') => void;
 }
@@ -38,11 +53,10 @@ export function ProfileSheet({
   isOpen,
   onClose,
   user,
+  lists,
   pushStatus,
   pushBusy = false,
-  testPushBusy = false,
   onTogglePush,
-  onTestPush,
   onUserUpdated,
   onNotify,
 }: ProfileSheetProps) {
@@ -53,6 +67,16 @@ export function ProfileSheet({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [digestLoading, setDigestLoading] = useState(false);
+  const [digestSaving, setDigestSaving] = useState(false);
+  const [digestSettings, setDigestSettings] = useState<NotificationSettings>({
+    digestEnabled: false,
+    digestDays: [1, 2, 3, 4, 5, 6, 0],
+    digestTime: '18:00',
+    timezone: getBrowserTimezone(),
+    listIds: [],
+  });
+
   useEffect(() => {
     if (!isOpen) return;
     setDisplayName(extractDisplayName(user));
@@ -61,6 +85,62 @@ export function ProfileSheet({
     setConfirmPassword('');
     setError(null);
   }, [isOpen, user]);
+
+  useEffect(() => {
+    if (!isOpen || !supabase) {
+      setDigestLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setDigestLoading(true);
+    fetchNotificationSettings(supabase, user.id)
+      .then((loaded) => {
+        if (!cancelled) setDigestSettings(loaded);
+      })
+      .catch((err) => {
+        console.warn('[PayPlan] fetchNotificationSettings:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setDigestLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, user.id]);
+
+  const persistDigestSettings = async (nextSettings: NotificationSettings) => {
+    setDigestSettings(nextSettings);
+    if (!supabase) return;
+    setDigestSaving(true);
+    try {
+      await saveNotificationSettings(supabase, user.id, nextSettings);
+    } catch (err) {
+      console.error('[PayPlan] saveNotificationSettings error:', err);
+      onNotify('Не удалось сохранить настройки «По пути домой»');
+    } finally {
+      setDigestSaving(false);
+    }
+  };
+
+  const handleToggleDigestDay = (dayId: number) => {
+    const exists = digestSettings.digestDays.includes(dayId);
+    const nextDays = exists
+      ? digestSettings.digestDays.filter((d) => d !== dayId)
+      : [...digestSettings.digestDays, dayId];
+    if (nextDays.length === 0) return; // keep at least 1 day selected
+    persistDigestSettings({ ...digestSettings, digestDays: nextDays });
+  };
+
+  const handleToggleDigestList = (listId: string) => {
+    const exists = digestSettings.listIds.includes(listId);
+    const nextListIds = exists
+      ? digestSettings.listIds.filter((id) => id !== listId)
+      : [...digestSettings.listIds, listId];
+    persistDigestSettings({ ...digestSettings, listIds: nextListIds });
+  };
+
+  const activePlans = lists.filter((l) => !l.isArchived);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -370,19 +450,142 @@ export function ProfileSheet({
             ) : null}
           </button>
 
-          <button
-            type="button"
-            disabled={testPushBusy || pushBusy || pushStatus === 'unsupported'}
-            onClick={onTestPush}
-            className="mt-2 w-full py-2.5 px-3.5 rounded-2xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 active:scale-[0.99] disabled:opacity-50 transition-all text-xs font-semibold flex items-center justify-center gap-2"
-          >
-            {testPushBusy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Send className="w-3.5 h-3.5 text-blue-600" />
+          {/* "По пути домой" Evening Digest Settings */}
+          <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Clock
+                  className={`w-4 h-4 shrink-0 ${
+                    digestSettings.digestEnabled
+                      ? 'text-blue-600'
+                      : 'text-slate-400'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-900 leading-tight">
+                    По пути домой
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Вечерний дайджест покупок на «Сегодня»
+                  </p>
+                </div>
+              </div>
+
+              {digestLoading || digestSaving ? (
+                <Loader2 className="w-4 h-4 animate-spin text-slate-400 shrink-0" />
+              ) : (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={digestSettings.digestEnabled}
+                  aria-label="Включить напоминание «По пути домой»"
+                  onClick={() =>
+                    persistDigestSettings({
+                      ...digestSettings,
+                      digestEnabled: !digestSettings.digestEnabled,
+                    })
+                  }
+                  className={`w-11 h-6 rounded-full p-0.5 transition-colors flex items-center shrink-0 ${
+                    digestSettings.digestEnabled
+                      ? 'bg-blue-600 justify-end'
+                      : 'bg-slate-300 justify-start'
+                  }`}
+                >
+                  <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                </button>
+              )}
+            </div>
+
+            {digestSettings.digestEnabled && (
+              <div className="pt-2.5 border-t border-slate-200/70 space-y-3">
+                {/* Time + Timezone */}
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <label
+                      htmlFor="digest-time"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Время напоминания
+                    </label>
+                    <p className="text-[11px] text-slate-400">
+                      Часовой пояс: {digestSettings.timezone}
+                    </p>
+                  </div>
+                  <input
+                    id="digest-time"
+                    type="time"
+                    value={digestSettings.digestTime}
+                    onChange={(e) =>
+                      persistDigestSettings({
+                        ...digestSettings,
+                        digestTime: e.target.value || '18:00',
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums"
+                  />
+                </div>
+
+                {/* Days of week */}
+                <div>
+                  <span className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Дни недели
+                  </span>
+                  <div className="grid grid-cols-7 gap-1">
+                    {DIGEST_WEEKDAYS.map((day) => {
+                      const active = digestSettings.digestDays.includes(day.id);
+                      return (
+                        <button
+                          key={day.id}
+                          type="button"
+                          onClick={() => handleToggleDigestDay(day.id)}
+                          className={`py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                            active
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {day.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Lists selection */}
+                <div>
+                  <span className="block text-xs font-medium text-slate-700 mb-1">
+                    Списки для напоминания
+                  </span>
+                  <p className="text-[11px] text-slate-400 mb-1.5">
+                    Если не выбрано ни одного — проверяются все активные планы
+                  </p>
+                  {activePlans.length === 0 ? (
+                    <p className="text-xs text-slate-400">Нет активных планов</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {activePlans.map((plan) => {
+                        const selected = digestSettings.listIds.includes(plan.id);
+                        return (
+                          <button
+                            key={plan.id}
+                            type="button"
+                            onClick={() => handleToggleDigestList(plan.id)}
+                            className={`px-2.5 py-1 rounded-xl text-xs font-medium border transition-colors ${
+                              selected
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {plan.title}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
-            <span>Тест пуша</span>
-          </button>
+          </div>
         </div>
 
         <button

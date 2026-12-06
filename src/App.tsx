@@ -15,9 +15,12 @@ import {
   createListInDb,
   deleteItemInDb,
   deleteListInDb,
+  enqueueItemNotificationInDb,
   fetchWorkspaceData,
   mapItemRow,
   mapListRow,
+  sendPushNotification,
+  setInStoreModeInDb,
   updateItemInDb,
   updateListInDb,
   type DbItemRow,
@@ -34,6 +37,7 @@ import {
 import type {
   ItemLink,
   LargeStatus,
+  ListMemberState,
   ListRole,
   PlanColor,
   PlanIcon,
@@ -41,6 +45,12 @@ import type {
   ShoppingItem,
   ShoppingList,
 } from './types';
+
+function isInStoreActive(until?: string | null, nowMs: number = Date.now()): boolean {
+  if (!until) return false;
+  const parsed = new Date(until).getTime();
+  return Number.isFinite(parsed) && parsed > nowMs;
+}
 
 const STATUS_CYCLE: Record<LargeStatus, LargeStatus> = {
   research: 'saving',
@@ -110,6 +120,9 @@ export function App() {
   const [memberCountsByListId, setMemberCountsByListId] = useState<
     Record<string, number>
   >({});
+  const [membersByListId, setMembersByListId] = useState<
+    Record<string, ListMemberState[]>
+  >({});
   const [dataLoading, setDataLoading] = useState(false);
 
   const [inviteProcessing, setInviteProcessing] = useState(false);
@@ -131,7 +144,15 @@ export function App() {
   const [isProfileSheetOpen, setIsProfileSheetOpen] = useState(false);
   const [pushStatus, setPushStatus] = useState<PushToggleStatus>('disabled');
   const [pushBusy, setPushBusy] = useState(false);
-  const [testPushBusy, setTestPushBusy] = useState(false);
+  const [inStoreBusy, setInStoreBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -231,62 +252,78 @@ export function App() {
     }
   }, [session?.user?.id, pushBusy, pushStatus, showToast]);
 
-  const handleTestPush = useCallback(async () => {
-    if (!session?.user?.id || testPushBusy) return;
+  const handleToggleInStore = useCallback(async () => {
+    if (!supabase || !session?.user || !selectedListId || inStoreBusy) return;
+    const role = rolesByListId[selectedListId] ?? 'owner';
+    if (role === 'viewer') return;
 
-    setTestPushBusy(true);
+    const currentMembers = membersByListId[selectedListId] ?? [];
+    const currentMember = currentMembers.find((m) => m.userId === session.user.id);
+    const nextActive = !isInStoreActive(currentMember?.inStoreUntil);
+
+    setInStoreBusy(true);
     try {
-      const res = await fetch('/api/push/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: session.user.id }),
+      const nextUntil = await setInStoreModeInDb(
+        supabase,
+        selectedListId,
+        session.user.id,
+        nextActive
+      );
+
+      setMembersByListId((prev) => {
+        const listMembers = prev[selectedListId] ?? [];
+        const exists = listMembers.some((m) => m.userId === session.user.id);
+        const updatedMembers = exists
+          ? listMembers.map((m) =>
+              m.userId === session.user.id ? { ...m, inStoreUntil: nextUntil } : m
+            )
+          : [
+              ...listMembers,
+              { userId: session.user.id, role, inStoreUntil: nextUntil },
+            ];
+        return { ...prev, [selectedListId]: updatedMembers };
       });
+      setNowMs(Date.now());
 
-      const contentType = res.headers.get('content-type') ?? '';
-      if (!contentType.includes('application/json')) {
-        showToast(
-          'Сервер /api/push/test доступен через wrangler dev или после деплоя на Cloudflare'
-        );
-        return;
-      }
+      if (nextActive) {
+        const planTitle =
+          lists.find((l) => l.id === selectedListId)?.title ?? 'PayPlan';
+        const myName =
+          extractDisplayName(session.user) ||
+          extractUserLogin(session.user) ||
+          'Участник';
+        const otherMemberIds = currentMembers
+          .filter((m) => m.userId !== session.user.id)
+          .map((m) => m.userId);
 
-      const data = (await res.json()) as {
-        ok?: boolean;
-        sent?: number;
-        failed?: number;
-        errors?: string[];
-        error?: string;
-        details?: string;
-      };
-
-      if (!res.ok || !data.ok) {
-        console.error('[PayPlan Push Test] Server error:', res.status, data);
-        const serverErr = data.error ?? `HTTP ${res.status}`;
-        const detailText =
-          data.details && data.details !== serverErr ? `\n${data.details}` : '';
-        showToast(`Ошибка ${res.status}: ${serverErr}`);
-        window.alert(`Ошибка отправки тест-пуша (${res.status}):\n${serverErr}${detailText}`);
-        return;
-      }
-
-      if ((data.sent ?? 0) > 0) {
-        showToast('Тестовый пуш отправлен!', 'success');
-      } else if ((data.failed ?? 0) > 0) {
-        const pushErrors = (data.errors ?? []).join('; ') || 'Неизвестная ошибка доставки';
-        console.error('[PayPlan Push Test] Delivery failed:', data);
-        showToast(`Ошибка доставки пуша: ${pushErrors}`);
-        window.alert(`Ошибка доставки пуша:\n${pushErrors}`);
+        void sendPushNotification({
+          userIds: otherMemberIds,
+          title: planTitle,
+          body: `${myName} в магазине — можно докинуть, если что-то забыли`,
+          url: '/',
+          tag: `in-store-${selectedListId}`,
+        });
+        showToast('Режим «Я в магазине» включён на 1 час', 'success');
       } else {
-        showToast('Активная подписка не найдена — сначала включите уведомления');
+        showToast('Режим «Я в магазине» выключен');
       }
     } catch (err) {
-      console.error('[PayPlan Push Test] Fetch error:', err);
-      const msg = err instanceof Error ? err.message : String(err);
-      showToast(`Ошибка запроса: ${msg}`);
+      console.error('[PayPlan] setInStoreMode error:', err);
+      showToast(
+        formatSupabaseError(err, 'Не удалось обновить статус «Я в магазине»')
+      );
     } finally {
-      setTestPushBusy(false);
+      setInStoreBusy(false);
     }
-  }, [session?.user?.id, testPushBusy, showToast]);
+  }, [
+    session?.user,
+    selectedListId,
+    inStoreBusy,
+    rolesByListId,
+    membersByListId,
+    lists,
+    showToast,
+  ]);
 
   // Save invite token from URL into sessionStorage immediately if present
   useEffect(() => {
@@ -322,6 +359,7 @@ export function App() {
         setItems([]);
         setRolesByListId({});
         setMemberCountsByListId({});
+        setMembersByListId({});
         setSelectedListId(null);
         setIsShareSheetOpen(false);
       }
@@ -358,6 +396,7 @@ export function App() {
           setItems(data.items);
           setRolesByListId(data.rolesByListId);
           setMemberCountsByListId(data.memberCountsByListId);
+          setMembersByListId(data.membersByListId);
           setSelectedListId(joinedListId);
           showToast('Вы присоединились к плану', 'success');
         } catch (err) {
@@ -376,6 +415,7 @@ export function App() {
                 setItems(data.items);
                 setRolesByListId(data.rolesByListId);
                 setMemberCountsByListId(data.memberCountsByListId);
+                setMembersByListId(data.membersByListId);
               })
               .catch(() => {});
           }
@@ -395,6 +435,7 @@ export function App() {
         setItems(data.items);
         setRolesByListId(data.rolesByListId);
         setMemberCountsByListId(data.memberCountsByListId);
+        setMembersByListId(data.membersByListId);
       } catch (err) {
         console.error('[PayPlan] fetchWorkspaceData error:', err);
         if (!cancelled) {
@@ -479,6 +520,7 @@ export function App() {
               list_id?: string;
               user_id?: string;
               role?: string;
+              in_store_until?: string | null;
             };
             if (!added.list_id) return;
             const listId = added.list_id;
@@ -498,6 +540,7 @@ export function App() {
                   setItems(data.items);
                   setRolesByListId(data.rolesByListId);
                   setMemberCountsByListId(data.memberCountsByListId);
+                  setMembersByListId(data.membersByListId);
                 })
                 .catch(() => {});
             } else {
@@ -505,34 +548,111 @@ export function App() {
                 ...prev,
                 [listId]: (prev[listId] ?? 1) + 1,
               }));
+              if (
+                added.user_id &&
+                (added.role === 'owner' ||
+                  added.role === 'editor' ||
+                  added.role === 'viewer')
+              ) {
+                const memberRole = added.role;
+                const memberUserId = added.user_id;
+                setMembersByListId((prev) => {
+                  const current = prev[listId] ?? [];
+                  if (current.some((m) => m.userId === memberUserId)) return prev;
+                  return {
+                    ...prev,
+                    [listId]: [
+                      ...current,
+                      {
+                        userId: memberUserId,
+                        role: memberRole,
+                        inStoreUntil: added.in_store_until ?? null,
+                      },
+                    ],
+                  };
+                });
+              }
             }
           } else if (payload.eventType === 'UPDATE') {
             const updated = payload.new as {
               list_id?: string;
               user_id?: string;
               role?: string;
+              in_store_until?: string | null;
             };
-            if (
-              !updated.list_id ||
-              updated.user_id !== userId ||
-              (updated.role !== 'owner' &&
-                updated.role !== 'editor' &&
-                updated.role !== 'viewer')
-            ) {
-              return;
-            }
+            const previous = payload.old as {
+              role?: string;
+            };
+            if (!updated.list_id) return;
             const listId = updated.list_id;
-            const nextRole = updated.role;
-            setRolesByListId((prev) => ({ ...prev, [listId]: nextRole }));
 
-            if (selectedListIdRef.current === listId) {
-              const roleLabel =
-                nextRole === 'editor'
-                  ? 'Редактор'
-                  : nextRole === 'viewer'
-                    ? 'Только просмотр'
-                    : 'Владелец';
-              showToast(`Ваши права обновлены: ${roleLabel}`);
+            if (updated.user_id) {
+              const updatedUserId = updated.user_id;
+              const nextRole =
+                updated.role === 'owner' ||
+                updated.role === 'editor' ||
+                updated.role === 'viewer'
+                  ? updated.role
+                  : null;
+              const nextUntil =
+                updated.in_store_until !== undefined
+                  ? updated.in_store_until
+                  : undefined;
+
+              setMembersByListId((prev) => {
+                const current = prev[listId] ?? [];
+                const exists = current.some((m) => m.userId === updatedUserId);
+                if (!exists) {
+                  if (!nextRole) return prev;
+                  return {
+                    ...prev,
+                    [listId]: [
+                      ...current,
+                      {
+                        userId: updatedUserId,
+                        role: nextRole,
+                        inStoreUntil: nextUntil ?? null,
+                      },
+                    ],
+                  };
+                }
+                return {
+                  ...prev,
+                  [listId]: current.map((m) =>
+                    m.userId === updatedUserId
+                      ? {
+                          ...m,
+                          role: nextRole ?? m.role,
+                          inStoreUntil:
+                            nextUntil !== undefined ? nextUntil : m.inStoreUntil,
+                        }
+                      : m
+                  ),
+                };
+              });
+            }
+
+            if (
+              updated.user_id === userId &&
+              (updated.role === 'owner' ||
+                updated.role === 'editor' ||
+                updated.role === 'viewer') &&
+              (!previous.role || previous.role !== updated.role)
+            ) {
+              const nextRole = updated.role;
+              setRolesByListId((prev) => {
+                if (prev[listId] === nextRole) return prev;
+                if (selectedListIdRef.current === listId) {
+                  const roleLabel =
+                    nextRole === 'editor'
+                      ? 'Редактор'
+                      : nextRole === 'viewer'
+                        ? 'Только просмотр'
+                        : 'Владелец';
+                  showToast(`Ваши права обновлены: ${roleLabel}`);
+                }
+                return { ...prev, [listId]: nextRole };
+              });
             }
           } else if (payload.eventType === 'DELETE') {
             const removed = payload.old as {
@@ -557,6 +677,11 @@ export function App() {
                   delete next[listId];
                   return next;
                 });
+                setMembersByListId((prev) => {
+                  const next = { ...prev };
+                  delete next[listId];
+                  return next;
+                });
                 if (selectedListIdRef.current === listId) {
                   setSelectedListId(null);
                   setIsShareSheetOpen(false);
@@ -570,6 +695,7 @@ export function App() {
                     setItems(data.items);
                     setRolesByListId(data.rolesByListId);
                     setMemberCountsByListId(data.memberCountsByListId);
+                    setMembersByListId(data.membersByListId);
                   })
                   .catch(() => {});
               }
@@ -577,6 +703,13 @@ export function App() {
               setMemberCountsByListId((prev) => ({
                 ...prev,
                 [listId]: Math.max(1, (prev[listId] ?? 2) - 1),
+              }));
+              const removedUserId = removed.user_id;
+              setMembersByListId((prev) => ({
+                ...prev,
+                [listId]: (prev[listId] ?? []).filter(
+                  (m) => m.userId !== removedUserId
+                ),
               }));
             }
           }
@@ -601,6 +734,24 @@ export function App() {
 
   const selectedPlanRole: ListRole =
     selectedPlan ? rolesByListId[selectedPlan.id] ?? 'owner' : 'owner';
+
+  const selectedPlanMembers = selectedPlan
+    ? membersByListId[selectedPlan.id] ?? []
+    : [];
+  const isSelectedPlanInStore = Boolean(
+    session?.user?.id &&
+      isInStoreActive(
+        selectedPlanMembers.find((m) => m.userId === session.user.id)
+          ?.inStoreUntil,
+        nowMs
+      )
+  );
+  const activeOtherShoppersCount = session?.user?.id
+    ? selectedPlanMembers.filter(
+        (m) =>
+          m.userId !== session.user.id && isInStoreActive(m.inStoreUntil, nowMs)
+      ).length
+    : 0;
 
   const handleSignOut = async () => {
     if (!supabase) return;
@@ -671,6 +822,13 @@ export function App() {
       );
       setRolesByListId((prev) => ({ ...prev, [created.id]: 'owner' }));
       setMemberCountsByListId((prev) => ({ ...prev, [created.id]: 1 }));
+      if (session?.user?.id) {
+        const ownerId = session.user.id;
+        setMembersByListId((prev) => ({
+          ...prev,
+          [created.id]: [{ userId: ownerId, role: 'owner', inStoreUntil: null }],
+        }));
+      }
       showToast(`План «${data.title}» создан`, 'success');
     } catch (err) {
       console.error('[PayPlan] createListInDb error:', err);
@@ -812,6 +970,7 @@ export function App() {
     price?: number;
     links: ItemLink[];
     note?: string;
+    isUrgent?: boolean;
   }) => {
     if (!supabase || !selectedListId) return;
     const role = rolesByListId[selectedListId] ?? 'owner';
@@ -860,6 +1019,53 @@ export function App() {
       setItems((prev) =>
         prev.some((i) => i.id === created.id) ? prev : [created, ...prev]
       );
+
+      if (session?.user?.id) {
+        const currentUserId = session.user.id;
+        const planTitle =
+          lists.find((l) => l.id === selectedListId)?.title ?? 'PayPlan';
+        const myName =
+          extractDisplayName(session.user) ||
+          extractUserLogin(session.user) ||
+          'Участник';
+        const listMembers = membersByListId[selectedListId] ?? [];
+        const otherMemberIds = listMembers
+          .filter((m) => m.userId !== currentUserId)
+          .map((m) => m.userId);
+        const inStoreOtherIds = listMembers
+          .filter(
+            (m) =>
+              m.userId !== currentUserId && isInStoreActive(m.inStoreUntil)
+          )
+          .map((m) => m.userId);
+
+        if (data.isUrgent) {
+          void sendPushNotification({
+            userIds: otherMemberIds,
+            title: `${planTitle} · Срочно`,
+            body: `${myName}: срочно добавить «${data.title}»`,
+            url: '/',
+            tag: `urgent-${selectedListId}`,
+          });
+        } else if (inStoreOtherIds.length > 0) {
+          void sendPushNotification({
+            userIds: inStoreOtherIds,
+            title: planTitle,
+            body: `${myName} добавил(а): ${data.title}`,
+            url: '/',
+            tag: `in-store-add-${selectedListId}`,
+          });
+        } else if (data.priority === 'today') {
+          enqueueItemNotificationInDb(
+            supabase,
+            selectedListId,
+            currentUserId,
+            data.title
+          ).catch((queueErr) => {
+            console.warn('[PayPlan] enqueue notification skipped:', queueErr);
+          });
+        }
+      }
     } catch (err) {
       console.error('[PayPlan] createItem error:', err);
       showToast(formatSupabaseError(err, 'Не удалось добавить покупку'));
@@ -969,6 +1175,10 @@ export function App() {
             plan={selectedPlan}
             items={items.filter((i) => i.listId === selectedPlan.id)}
             userRole={selectedPlanRole}
+            isInStore={isSelectedPlanInStore}
+            inStoreBusy={inStoreBusy}
+            activeOtherShoppersCount={activeOtherShoppersCount}
+            onToggleInStore={handleToggleInStore}
             onBack={() => setSelectedListId(null)}
             onEditPlan={handleOpenEditPlan}
             onShareClick={() => setIsShareSheetOpen(true)}
@@ -1031,11 +1241,10 @@ export function App() {
           isOpen={isProfileSheetOpen}
           onClose={() => setIsProfileSheetOpen(false)}
           user={session.user}
+          lists={lists}
           pushStatus={pushStatus}
           pushBusy={pushBusy}
-          testPushBusy={testPushBusy}
           onTogglePush={handleTogglePush}
-          onTestPush={handleTestPush}
           onUserUpdated={(updatedUser) =>
             setSession((prev) => (prev ? { ...prev, user: updatedUser } : prev))
           }

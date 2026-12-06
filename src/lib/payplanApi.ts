@@ -3,7 +3,9 @@ import type {
   ItemLink,
   LargeStatus,
   ListMemberInfo,
+  ListMemberState,
   ListRole,
+  NotificationSettings,
   PlanColor,
   PlanIcon,
   Priority,
@@ -133,8 +135,9 @@ export async function fetchWorkspaceData(
   items: ShoppingItem[];
   rolesByListId: Record<string, ListRole>;
   memberCountsByListId: Record<string, number>;
+  membersByListId: Record<string, ListMemberState[]>;
 }> {
-  const [listsRes, itemsRes, membersRes] = await Promise.all([
+  const [listsRes, itemsRes, initialMembersRes] = await Promise.all([
     client
       .from('lists')
       .select('*')
@@ -143,27 +146,58 @@ export async function fetchWorkspaceData(
       .from('items')
       .select('*')
       .order('created_at', { ascending: false }),
-    client.from('list_members').select('list_id, user_id, role'),
+    client.from('list_members').select('list_id, user_id, role, in_store_until'),
   ]);
 
   if (listsRes.error) throw listsRes.error;
   if (itemsRes.error) throw itemsRes.error;
-  if (membersRes.error) throw membersRes.error;
+
+  let membersData = initialMembersRes.data as
+    | {
+        list_id: string;
+        user_id: string;
+        role: string;
+        in_store_until?: string | null;
+      }[]
+    | null;
+
+  if (initialMembersRes.error) {
+    // Graceful fallback if in_store_until column hasn't been added yet
+    const fallbackRes = await client
+      .from('list_members')
+      .select('list_id, user_id, role');
+    if (fallbackRes.error) throw fallbackRes.error;
+    membersData = fallbackRes.data as {
+      list_id: string;
+      user_id: string;
+      role: string;
+    }[];
+  }
 
   const rolesByListId: Record<string, ListRole> = {};
   const memberCountsByListId: Record<string, number> = {};
+  const membersByListId: Record<string, ListMemberState[]> = {};
 
-  for (const row of (membersRes.data ?? []) as {
-    list_id: string;
-    user_id: string;
-    role: string;
-  }[]) {
+  for (const row of membersData ?? []) {
     memberCountsByListId[row.list_id] =
       (memberCountsByListId[row.list_id] ?? 0) + 1;
+
+    const validRole: ListRole =
+      row.role === 'owner' || row.role === 'editor' || row.role === 'viewer'
+        ? row.role
+        : 'viewer';
+
+    if (!membersByListId[row.list_id]) {
+      membersByListId[row.list_id] = [];
+    }
+    membersByListId[row.list_id].push({
+      userId: row.user_id,
+      role: validRole,
+      inStoreUntil: row.in_store_until ?? null,
+    });
+
     if (row.user_id === userId) {
-      if (row.role === 'owner' || row.role === 'editor' || row.role === 'viewer') {
-        rolesByListId[row.list_id] = row.role;
-      }
+      rolesByListId[row.list_id] = validRole;
     }
   }
 
@@ -172,6 +206,7 @@ export async function fetchWorkspaceData(
     items: ((itemsRes.data ?? []) as DbItemRow[]).map(mapItemRow),
     rolesByListId,
     memberCountsByListId,
+    membersByListId,
   };
 }
 
@@ -528,4 +563,155 @@ export async function acceptInviteInDb(
     throw new Error('Invite link is invalid or inactive');
   }
   return data;
+}
+
+export async function setInStoreModeInDb(
+  client: SupabaseClient,
+  listId: string,
+  userId: string,
+  active: boolean
+): Promise<string | null> {
+  const { data, error } = await client.rpc('set_in_store_mode', {
+    target_list_id: listId,
+    is_active: active,
+  });
+
+  if (!error) {
+    return typeof data === 'string' ? data : null;
+  }
+
+  // Fallback for direct update if RPC isn't installed yet (works for list owner)
+  const until = active ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null;
+  const { error: updErr } = await client
+    .from('list_members')
+    .update({ in_store_until: until })
+    .eq('list_id', listId)
+    .eq('user_id', userId);
+
+  if (updErr) throw updErr;
+  return until;
+}
+
+export async function sendPushNotification(params: {
+  userIds: string[];
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}): Promise<void> {
+  if (params.userIds.length === 0) return;
+  try {
+    const res = await fetch('/api/push/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      console.warn('[PayPlan Push] /api/push/send non-OK:', res.status, text);
+    }
+  } catch (err) {
+    console.warn('[PayPlan Push] /api/push/send request skipped:', err);
+  }
+}
+
+export async function enqueueItemNotificationInDb(
+  client: SupabaseClient,
+  listId: string,
+  userId: string,
+  itemTitle: string
+): Promise<void> {
+  const sendAfter = new Date(Date.now() + 3 * 60 * 1000).toISOString();
+
+  // Push back existing unsent queue items for this list so they group into one push
+  const { error: updErr } = await client
+    .from('notification_queue')
+    .update({ send_after: sendAfter })
+    .eq('list_id', listId);
+
+  if (updErr) {
+    console.warn('[PayPlan Queue] update send_after failed:', updErr);
+  }
+
+  const { error: insErr } = await client.from('notification_queue').insert({
+    list_id: listId,
+    author_id: userId,
+    item_title: itemTitle,
+    send_after: sendAfter,
+  });
+
+  if (insErr) throw insErr;
+}
+
+export function getBrowserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export async function fetchNotificationSettings(
+  client: SupabaseClient,
+  userId: string
+): Promise<NotificationSettings> {
+  const { data, error } = await client
+    .from('notification_settings')
+    .select('digest_enabled, digest_days, digest_time, timezone, list_ids')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  const browserTz = getBrowserTimezone();
+  if (!data) {
+    return {
+      digestEnabled: false,
+      digestDays: [1, 2, 3, 4, 5, 6, 0],
+      digestTime: '18:00',
+      timezone: browserTz,
+      listIds: [],
+    };
+  }
+
+  const row = data as {
+    digest_enabled?: boolean;
+    digest_days?: number[] | null;
+    digest_time?: string | null;
+    timezone?: string | null;
+    list_ids?: string[] | null;
+  };
+
+  return {
+    digestEnabled: Boolean(row.digest_enabled),
+    digestDays:
+      Array.isArray(row.digest_days) && row.digest_days.length > 0
+        ? row.digest_days
+        : [1, 2, 3, 4, 5, 6, 0],
+    digestTime: row.digest_time?.trim() || '18:00',
+    timezone: browserTz,
+    listIds: Array.isArray(row.list_ids) ? row.list_ids : [],
+  };
+}
+
+export async function saveNotificationSettings(
+  client: SupabaseClient,
+  userId: string,
+  settings: NotificationSettings
+): Promise<void> {
+  const browserTz = getBrowserTimezone();
+  const { error } = await client.from('notification_settings').upsert(
+    {
+      user_id: userId,
+      digest_enabled: settings.digestEnabled,
+      digest_days: settings.digestDays,
+      digest_time: settings.digestTime || '18:00',
+      timezone: browserTz,
+      list_ids: settings.listIds,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'user_id' }
+  );
+
+  if (error) throw error;
 }

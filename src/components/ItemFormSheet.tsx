@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link2, Plus, Trash2, X } from 'lucide-react';
+import { Link2, Plus, Trash2, X, Zap } from 'lucide-react';
 import { LARGE_STATUS_META, PRIORITY_META } from '../constants';
 import type {
   ItemLink,
@@ -15,6 +15,7 @@ interface ItemFormSheetProps {
   onClose: () => void;
   defaultPriority: Priority;
   initialDraftTitle?: string;
+  initialUrgent?: boolean;
   editingItem?: ShoppingItem | null;
   onSave: (data: {
     id?: string;
@@ -24,6 +25,7 @@ interface ItemFormSheetProps {
     price?: number;
     links: ItemLink[];
     note?: string;
+    isUrgent?: boolean;
   }) => void;
   onDelete?: (itemId: string) => void;
 }
@@ -36,6 +38,7 @@ export function ItemFormSheet({
   onClose,
   defaultPriority,
   initialDraftTitle = '',
+  initialUrgent = false,
   editingItem,
   onSave,
   onDelete,
@@ -43,6 +46,7 @@ export function ItemFormSheet({
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState<Priority>(defaultPriority);
   const [status, setStatus] = useState<LargeStatus | undefined>(undefined);
+  const [isUrgent, setIsUrgent] = useState(false);
   const [priceInput, setPriceInput] = useState('');
   const [note, setNote] = useState('');
   const [links, setLinks] = useState<ItemLink[]>([]);
@@ -62,6 +66,7 @@ export function ItemFormSheet({
       );
       setNote(editingItem.note ?? '');
       setLinks(editingItem.links ?? []);
+      setIsUrgent(false);
     } else {
       setTitle(initialDraftTitle);
       setPriority(defaultPriority);
@@ -69,10 +74,11 @@ export function ItemFormSheet({
       setPriceInput('');
       setNote('');
       setLinks([]);
+      setIsUrgent(initialUrgent);
     }
     setDraftUrl('');
     setDraftLabel('');
-  }, [isOpen, editingItem, defaultPriority, initialDraftTitle]);
+  }, [isOpen, editingItem, defaultPriority, initialDraftTitle, initialUrgent]);
 
   const handleAddLink = () => {
     const normalized = normalizeUrl(draftUrl);
@@ -123,6 +129,7 @@ export function ItemFormSheet({
       price: parsedPrice,
       links: finalLinks,
       note: note.trim() || undefined,
+      isUrgent: !editingItem ? isUrgent : undefined,
     });
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -156,11 +163,27 @@ export function ItemFormSheet({
           />
         </div>
 
-        {/* Priority */}
+        {/* Priority + Urgent Flag */}
         <div>
-          <span className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-            Приоритет
-          </span>
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Приоритет
+            </span>
+            {!editingItem && (
+              <button
+                type="button"
+                onClick={() => setIsUrgent((prev) => !prev)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all ${
+                  isUrgent
+                    ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <Zap className={`w-3 h-3 ${isUrgent ? 'fill-white' : 'text-amber-500'}`} />
+                <span>Срочно (пуш сразу)</span>
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-3 gap-2">
             {PRIORITIES.map((p) => {
               const meta = PRIORITY_META[p];
