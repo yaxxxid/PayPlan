@@ -124,6 +124,9 @@ export function ItemFormSheet({
       links: finalLinks,
       note: note.trim() || undefined,
     });
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     onClose();
   };
 

@@ -167,7 +167,10 @@ export function PlanDetailScreen({
       onNotify?.(`Добавлено в «${PRIORITY_META[quickPriority].label}»`);
     }
     setQuickTitle('');
-    quickInputRef.current?.focus();
+    quickInputRef.current?.blur();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
   };
 
   const handleExpandToFullSheet = () => {
@@ -617,6 +620,7 @@ export function PlanDetailScreen({
                   <input
                     ref={quickInputRef}
                     type="text"
+                    enterKeyHint="done"
                     value={quickTitle}
                     onChange={(e) => setQuickTitle(e.target.value)}
                     placeholder="Что нужно купить..."

@@ -130,6 +130,14 @@ export function App() {
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
   const showToast = useCallback(
     (message: string, tone: 'info' | 'success' = 'info') => {
       if (toastTimerRef.current) {
@@ -138,7 +146,7 @@ export function App() {
       setToast({ message, tone });
       toastTimerRef.current = window.setTimeout(() => {
         setToast(null);
-      }, 5000);
+      }, 3300);
     },
     []
   );
@@ -898,7 +906,11 @@ export function App() {
         />
       )}
 
-      <Toast message={toast?.message ?? null} tone={toast?.tone ?? 'info'} />
+      <Toast
+        message={toast?.message ?? null}
+        tone={toast?.tone ?? 'info'}
+        onDismiss={dismissToast}
+      />
     </div>
   );
 }
