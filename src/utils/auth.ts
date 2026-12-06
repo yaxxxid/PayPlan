@@ -71,6 +71,9 @@ export function translateAuthError(message: string): string {
   if (lower.includes('password should be at least')) {
     return 'Пароль должен содержать минимум 6 символов';
   }
+  if (lower.includes('new password should be different')) {
+    return 'Новый пароль должен отличаться от текущего';
+  }
   if (lower.includes('unable to validate email')) {
     return 'Недопустимый формат логина';
   }

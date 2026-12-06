@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
-import { AlertCircle, AtSign, Loader2, User } from 'lucide-react';
+import { AlertCircle, AtSign, Loader2, Lock, User } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   extractDisplayName,
@@ -28,6 +28,8 @@ export function ProfileSheet({
 }: ProfileSheetProps) {
   const [displayName, setDisplayName] = useState('');
   const [login, setLogin] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,6 +37,8 @@ export function ProfileSheet({
     if (!isOpen) return;
     setDisplayName(extractDisplayName(user));
     setLogin(extractUserLogin(user));
+    setNewPassword('');
+    setConfirmPassword('');
     setError(null);
   }, [isOpen, user]);
 
@@ -63,8 +67,25 @@ export function ProfileSheet({
     const emailChanged = targetEmail !== currentEmail;
     const loginMetaChanged = normalizedLogin !== currentLogin;
     const nameChanged = trimmedName !== currentName;
+    const wantsPasswordChange = Boolean(newPassword || confirmPassword);
 
-    if (!emailChanged && !loginMetaChanged && !nameChanged) {
+    if (wantsPasswordChange) {
+      if (newPassword.length < 6) {
+        setError('Новый пароль должен содержать минимум 6 символов');
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setError('Пароли не совпадают');
+        return;
+      }
+    }
+
+    if (
+      !emailChanged &&
+      !loginMetaChanged &&
+      !nameChanged &&
+      !wantsPasswordChange
+    ) {
       onClose();
       return;
     }
@@ -79,10 +100,23 @@ export function ProfileSheet({
         display_name: trimmedName || null,
       };
 
+      const updatePayload: {
+        email?: string;
+        password?: string;
+        data: Record<string, unknown>;
+      } = {
+        data: nextMetadata,
+      };
+
+      if (emailChanged) {
+        updatePayload.email = targetEmail;
+      }
+      if (wantsPasswordChange) {
+        updatePayload.password = newPassword;
+      }
+
       const { data, error: updateError } = await supabase.auth.updateUser(
-        emailChanged
-          ? { email: targetEmail, data: nextMetadata }
-          : { data: nextMetadata }
+        updatePayload
       );
 
       if (updateError) {
@@ -110,8 +144,15 @@ export function ProfileSheet({
           setError(
             'Для мгновенной смены логина отключите «Confirm email» / «Secure email change» в настройках Supabase Auth.'
           );
-          if (nameChanged) {
-            onNotify('Отображаемое имя обновлено', 'success');
+          if (nameChanged || wantsPasswordChange) {
+            onNotify(
+              wantsPasswordChange && nameChanged
+                ? 'Имя и пароль обновлены'
+                : wantsPasswordChange
+                  ? 'Пароль обновлён'
+                  : 'Отображаемое имя обновлено',
+              'success'
+            );
           }
           return;
         }
@@ -193,6 +234,62 @@ export function ProfileSheet({
           <p className="text-[11px] text-slate-400 mt-1.5">
             Используется для входа: латиница, цифры, «_», «-», «.» без кириллицы
           </p>
+        </div>
+
+        <div className="pt-2 border-t border-slate-100 space-y-3">
+          <span className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Смена пароля (необязательно)
+          </span>
+
+          <div>
+            <label
+              htmlFor="profile-new-password"
+              className="block text-xs font-medium text-slate-600 mb-1"
+            >
+              Новый пароль
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="profile-new-password"
+                type="password"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="Оставьте пустым, чтобы не менять"
+                className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+              />
+            </div>
+          </div>
+
+          {newPassword.length > 0 && (
+            <div>
+              <label
+                htmlFor="profile-confirm-password"
+                className="block text-xs font-medium text-slate-600 mb-1"
+              >
+                Повторите новый пароль
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="profile-confirm-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => {
+                    setConfirmPassword(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  placeholder="Минимум 6 символов"
+                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <button
