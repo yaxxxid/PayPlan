@@ -5,6 +5,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { CreatePlanSheet } from './components/CreatePlanSheet';
 import { DashboardScreen } from './components/DashboardScreen';
 import { PlanDetailScreen } from './components/PlanDetailScreen';
+import { ProfileSheet } from './components/ProfileSheet';
 import { ShareSheet } from './components/ShareSheet';
 import { Toast } from './components/Toast';
 import {
@@ -23,6 +24,7 @@ import {
   type DbListRow,
 } from './lib/payplanApi';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
+import { extractDisplayName, extractUserLogin } from './utils/auth';
 import type {
   ItemLink,
   LargeStatus,
@@ -82,16 +84,6 @@ function clearPendingInviteToken(): void {
   }
 }
 
-function getDisplayLogin(session: Session): string | undefined {
-  const metaUsername = session.user.user_metadata?.username;
-  if (typeof metaUsername === 'string' && metaUsername.trim()) {
-    return metaUsername.trim();
-  }
-  const email = session.user.email;
-  if (!email) return undefined;
-  return email.replace(/@payplan\.app$/i, '');
-}
-
 function formatSupabaseError(err: unknown, fallback: string): string {
   if (err && typeof err === 'object' && 'message' in err) {
     const msg = String((err as { message: unknown }).message ?? '').trim();
@@ -130,6 +122,7 @@ export function App() {
   const [isPlanSheetOpen, setIsPlanSheetOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<ShoppingList | null>(null);
   const [isShareSheetOpen, setIsShareSheetOpen] = useState(false);
+  const [isProfileSheetOpen, setIsProfileSheetOpen] = useState(false);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -855,7 +848,8 @@ export function App() {
             items={items}
             rolesByListId={rolesByListId}
             memberCountsByListId={memberCountsByListId}
-            userLogin={getDisplayLogin(session)}
+            userDisplayName={extractDisplayName(session.user)}
+            userLogin={extractUserLogin(session.user)}
             isLoading={dataLoading}
             onOpenPlan={(id) => setSelectedListId(id)}
             onCreatePlanClick={handleOpenCreatePlan}
@@ -863,6 +857,7 @@ export function App() {
             onTogglePin={handleTogglePin}
             onToggleArchive={handleToggleArchive}
             onDeletePlan={handleDeletePlan}
+            onEditProfile={() => setIsProfileSheetOpen(true)}
             onSignOut={handleSignOut}
           />
         )}
@@ -888,6 +883,18 @@ export function App() {
           membersVersion={membersVersion}
           onNotify={showToast}
           onMembersChanged={handleMembersChanged}
+        />
+      )}
+
+      {session && (
+        <ProfileSheet
+          isOpen={isProfileSheetOpen}
+          onClose={() => setIsProfileSheetOpen(false)}
+          user={session.user}
+          onUserUpdated={(updatedUser) =>
+            setSession((prev) => (prev ? { ...prev, user: updatedUser } : prev))
+          }
+          onNotify={showToast}
         />
       )}
 

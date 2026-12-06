@@ -59,7 +59,10 @@ begin
   select
     lm.user_id,
     u.email::text,
-    nullif(u.raw_user_meta_data ->> 'username', '')::text as username,
+    coalesce(
+      nullif(u.raw_user_meta_data ->> 'display_name', ''),
+      nullif(u.raw_user_meta_data ->> 'username', '')
+    )::text as username,
     lm.role,
     lm.created_at
   from public.list_members lm
