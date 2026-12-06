@@ -4,6 +4,8 @@ import {
   ArchiveRestore,
   ChevronRight,
   Flame,
+  LogOut,
+  Pencil,
   Pin,
   Plus,
   ShoppingBag,
@@ -17,22 +19,31 @@ import { PlanIconBadge } from './PlanIconBadge';
 interface DashboardScreenProps {
   lists: ShoppingList[];
   items: ShoppingItem[];
+  userLogin?: string;
+  isLoading?: boolean;
   onOpenPlan: (listId: string) => void;
   onCreatePlanClick: () => void;
+  onEditPlan: (plan: ShoppingList) => void;
   onTogglePin: (listId: string) => void;
   onToggleArchive: (listId: string) => void;
   onDeletePlan: (listId: string) => void;
+  onSignOut: () => void;
 }
 
 export function DashboardScreen({
   lists,
   items,
+  userLogin,
+  isLoading = false,
   onOpenPlan,
   onCreatePlanClick,
+  onEditPlan,
   onTogglePin,
   onToggleArchive,
   onDeletePlan,
+  onSignOut,
 }: DashboardScreenProps) {
+  const cleanLogin = userLogin?.replace(/@payplan\.app$/i, '').trim();
   const [viewMode, setViewMode] = useState<'active' | 'archive'>('active');
 
   const counts = useMemo(() => {
@@ -95,20 +106,29 @@ export function DashboardScreen({
     <div className="min-h-dvh flex flex-col pb-28">
       {/* Header */}
       <header className="sticky top-0 z-20 bg-slate-50/90 backdrop-blur-md border-b border-slate-200/70 px-4 pt-5 pb-3.5">
-        <div className="flex items-center justify-between mb-3.5">
-          <div>
+        <div className="flex items-center justify-between gap-2 mb-3.5">
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded-xl bg-slate-900 text-white flex items-center justify-center">
+              <span className="w-7 h-7 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
                 <ShoppingBag className="w-4 h-4" />
               </span>
               <h1 className="text-xl font-bold tracking-tight text-slate-900">
                 PayPlan
               </h1>
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Семейный планировщик покупок
+            <p className="text-xs text-slate-500 mt-0.5 truncate">
+              {cleanLogin || 'Семейный планировщик покупок'}
             </p>
           </div>
+
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-slate-900 active:scale-[0.98] transition-all shrink-0 shadow-2xs"
+          >
+            <LogOut className="w-3.5 h-3.5 text-slate-500" />
+            <span>Выйти</span>
+          </button>
         </div>
 
         {/* Active / Archive Switch */}
@@ -140,7 +160,25 @@ export function DashboardScreen({
 
       {/* Plans List */}
       <main className="flex-1 px-4 pt-4 space-y-3">
-        {visibleLists.length === 0 ? (
+        {isLoading && lists.length === 0 ? (
+          <div className="space-y-3">
+            {[0, 1].map((idx) => (
+              <div
+                key={idx}
+                className="bg-white rounded-3xl p-4 border border-slate-200/80 animate-pulse space-y-4"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-200" />
+                  <div className="space-y-2 flex-1">
+                    <div className="h-4 w-32 bg-slate-200 rounded-lg" />
+                    <div className="h-3 w-20 bg-slate-100 rounded-lg" />
+                  </div>
+                </div>
+                <div className="h-1.5 w-full bg-slate-100 rounded-full" />
+              </div>
+            ))}
+          </div>
+        ) : visibleLists.length === 0 ? (
           <div className="mt-10 text-center px-6 py-10 rounded-3xl bg-white border border-dashed border-slate-200">
             <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
               {viewMode === 'archive' ? (
@@ -226,6 +264,16 @@ export function DashboardScreen({
                     className="flex items-center gap-1 shrink-0"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    <button
+                      type="button"
+                      onClick={() => onEditPlan(list)}
+                      title="Редактировать план"
+                      aria-label="Редактировать план"
+                      className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+
                     {viewMode === 'active' && (
                       <button
                         type="button"

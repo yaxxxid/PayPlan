@@ -129,27 +129,29 @@ export function CreatePlanSheet({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsPinned((prev) => !prev)}
-          className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl border transition-colors ${
-            isPinned
-              ? 'border-blue-200 bg-blue-50/60 text-blue-900'
-              : 'border-slate-200 bg-slate-50 text-slate-700'
-          }`}
-        >
-          <span className="flex items-center gap-2.5 text-sm font-medium">
-            <Pin className={`w-4 h-4 ${isPinned ? 'text-blue-600 fill-blue-600' : 'text-slate-400'}`} />
-            Закрепить сверху на дашборде
-          </span>
-          <span
-            className={`w-11 h-6 rounded-full p-0.5 transition-colors flex items-center ${
-              isPinned ? 'bg-blue-600 justify-end' : 'bg-slate-300 justify-start'
+        {!editingPlan?.isArchived && (
+          <button
+            type="button"
+            onClick={() => setIsPinned((prev) => !prev)}
+            className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl border transition-colors ${
+              isPinned
+                ? 'border-blue-200 bg-blue-50/60 text-blue-900'
+                : 'border-slate-200 bg-slate-50 text-slate-700'
             }`}
           >
-            <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
-          </span>
-        </button>
+            <span className="flex items-center gap-2.5 text-sm font-medium">
+              <Pin className={`w-4 h-4 ${isPinned ? 'text-blue-600 fill-blue-600' : 'text-slate-400'}`} />
+              Закрепить сверху на дашборде
+            </span>
+            <span
+              className={`w-11 h-6 rounded-full p-0.5 transition-colors flex items-center ${
+                isPinned ? 'bg-blue-600 justify-end' : 'bg-slate-300 justify-start'
+              }`}
+            >
+              <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+            </span>
+          </button>
+        )}
 
         <button
           type="submit"

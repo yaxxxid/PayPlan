@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ExternalLink,
   Flame,
+  Pencil,
   Plus,
   RotateCcw,
   Share2,
@@ -36,6 +37,7 @@ interface PlanDetailScreenProps {
   plan: ShoppingList;
   items: ShoppingItem[];
   onBack: () => void;
+  onEditPlan: (plan: ShoppingList) => void;
   onShareClick: () => void;
   onToggleBought: (itemId: string) => void;
   onCycleLargeStatus: (itemId: string) => void;
@@ -50,6 +52,7 @@ interface PlanDetailScreenProps {
   }) => void;
   onDeleteItem: (itemId: string) => void;
   onClearBought: () => void;
+  onNotify?: (message: string) => void;
 }
 
 const PRIORITY_OPTIONS: Priority[] = ['today', 'planned', 'low'];
@@ -58,12 +61,14 @@ export function PlanDetailScreen({
   plan,
   items,
   onBack,
+  onEditPlan,
   onShareClick,
   onToggleBought,
   onCycleLargeStatus,
   onSaveItem,
   onDeleteItem,
   onClearBought,
+  onNotify,
 }: PlanDetailScreenProps) {
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('planned');
   const [isBoughtExpanded, setIsBoughtExpanded] = useState(false);
@@ -94,10 +99,7 @@ export function PlanDetailScreen({
     const filtered = items.filter((item) => {
       if (item.isBought) return false;
       if (priorityFilter === 'all') return true;
-      if (priorityFilter === 'today') return item.priority === 'today';
-      if (priorityFilter === 'low') return item.priority === 'low';
-      // Default 'planned' ("В планах"): shows 'today' + 'planned' (excludes 'low')
-      return item.priority === 'today' || item.priority === 'planned';
+      return item.priority === priorityFilter;
     });
 
     return [...filtered].sort((a, b) => {
@@ -146,6 +148,9 @@ export function PlanDetailScreen({
       priority: quickPriority,
       links: [],
     });
+    if (priorityFilter !== 'all' && quickPriority !== priorityFilter) {
+      onNotify?.(`Добавлено в «${PRIORITY_META[quickPriority].label}»`);
+    }
     setQuickTitle('');
     quickInputRef.current?.focus();
   };
@@ -178,12 +183,19 @@ export function PlanDetailScreen({
             <span>Все планы</span>
           </button>
 
-          <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => onEditPlan(plan)}
+            title="Редактировать план"
+            aria-label="Редактировать план"
+            className="flex items-center gap-2 min-w-0 px-2 py-1 rounded-xl hover:bg-slate-200/60 active:bg-slate-200 transition-colors"
+          >
             <PlanIconBadge icon={plan.icon} color={plan.color} size="sm" />
             <h1 className="text-base font-bold text-slate-900 truncate">
               {plan.title}
             </h1>
-          </div>
+            <Pencil className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          </button>
 
           <button
             type="button"
@@ -613,7 +625,16 @@ export function PlanDetailScreen({
         defaultPriority={quickPriority || defaultPriorityForNew}
         initialDraftTitle={sheetDraftTitle}
         editingItem={editingItem}
-        onSave={onSaveItem}
+        onSave={(data) => {
+          onSaveItem(data);
+          if (
+            !data.id &&
+            priorityFilter !== 'all' &&
+            data.priority !== priorityFilter
+          ) {
+            onNotify?.(`Добавлено в «${PRIORITY_META[data.priority].label}»`);
+          }
+        }}
         onDelete={onDeleteItem}
       />
     </div>
