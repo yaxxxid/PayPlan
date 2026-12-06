@@ -1,0 +1,602 @@
+import {
+  buildPushPayload,
+  type PushMessage,
+  type PushSubscription as WebPushSubscription,
+  type VapidKeys,
+} from '@block65/webcrypto-web-push';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+export interface Env {
+  ASSETS: Fetcher;
+  SUPABASE_URL?: string;
+  VITE_SUPABASE_URL?: string;
+  SUPABASE_SERVICE_ROLE_KEY: string;
+  VAPID_PUBLIC_KEY?: string;
+  VITE_VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY: string;
+  VAPID_SUBJECT?: string;
+}
+
+interface PushSubscriptionRow {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_id: string;
+}
+
+interface SendPushRequest {
+  userIds: string[];
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}
+
+interface NotificationQueueRow {
+  id: string;
+  list_id: string;
+  author_id: string;
+  item_title?: string | null;
+  title?: string | null;
+  send_after: string;
+}
+
+interface NotificationSettingsRow {
+  user_id: string;
+  digest_enabled: boolean;
+  digest_days: (number | string)[] | null;
+  digest_time: string | null;
+  timezone: string | null;
+  list_ids: string[] | null;
+  in_store_until?: string | null;
+  last_digest_date?: string | null;
+}
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function createAdminSupabase(env: Env): SupabaseClient {
+  const url = (env.SUPABASE_URL ?? env.VITE_SUPABASE_URL ?? '').trim();
+  const serviceKey = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
+
+  if (!url || !serviceKey) {
+    throw new Error(
+      'Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in Worker environment'
+    );
+  }
+
+  return createClient(url, serviceKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
+function getVapidKeys(env: Env): VapidKeys {
+  const publicKey = (env.VAPID_PUBLIC_KEY ?? env.VITE_VAPID_PUBLIC_KEY ?? '').trim();
+  const privateKey = (env.VAPID_PRIVATE_KEY ?? '').trim();
+  const subject = (env.VAPID_SUBJECT ?? 'mailto:admin@payplan.app').trim();
+
+  if (!publicKey || !privateKey) {
+    throw new Error(
+      'Missing VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY in Worker environment'
+    );
+  }
+
+  return {
+    subject,
+    publicKey,
+    privateKey,
+  };
+}
+
+function pluralizeRu(
+  count: number,
+  one: string,
+  few: string,
+  many: string
+): string {
+  const mod100 = Math.abs(count) % 100;
+  const mod10 = mod100 % 10;
+  if (mod100 > 10 && mod100 < 20) return many;
+  if (mod10 > 1 && mod10 < 5) return few;
+  if (mod10 === 1) return one;
+  return many;
+}
+
+async function sendWebPushToUsers(
+  supabase: SupabaseClient,
+  vapid: VapidKeys,
+  params: SendPushRequest
+): Promise<{ sent: number; removed: number; failed: number }> {
+  const uniqueUserIds = Array.from(
+    new Set(params.userIds.filter((id) => typeof id === 'string' && id.trim()))
+  );
+
+  if (uniqueUserIds.length === 0) {
+    return { sent: 0, removed: 0, failed: 0 };
+  }
+
+  const { data: rows, error } = await supabase
+    .from('push_subscriptions')
+    .select('endpoint, p256dh, auth, user_id')
+    .in('user_id', uniqueUserIds);
+
+  if (error) throw error;
+
+  const subscriptions = (rows ?? []) as PushSubscriptionRow[];
+  if (subscriptions.length === 0) {
+    return { sent: 0, removed: 0, failed: 0 };
+  }
+
+  const message: PushMessage = {
+    data: {
+      title: params.title,
+      body: params.body,
+      url: params.url ?? '/',
+      ...(params.tag ? { tag: params.tag } : {}),
+    },
+    options: {
+      ttl: 3600,
+      urgency: 'normal',
+      ...(params.tag ? { topic: params.tag.slice(0, 32) } : {}),
+    },
+  };
+
+  let sent = 0;
+  let removed = 0;
+  let failed = 0;
+  const staleEndpoints: string[] = [];
+
+  await Promise.all(
+    subscriptions.map(async (row) => {
+      const subscription: WebPushSubscription = {
+        endpoint: row.endpoint,
+        expirationTime: null,
+        keys: {
+          p256dh: row.p256dh,
+          auth: row.auth,
+        },
+      };
+
+      try {
+        const payload = await buildPushPayload(message, subscription, vapid);
+        const res = await fetch(subscription.endpoint, payload);
+
+        if (res.status === 410 || res.status === 404) {
+          staleEndpoints.push(row.endpoint);
+          removed += 1;
+        } else if (res.ok) {
+          sent += 1;
+        } else {
+          failed += 1;
+          console.error(
+            '[PayPlan Worker] Push service error:',
+            res.status,
+            await res.text().catch(() => '')
+          );
+        }
+      } catch (err) {
+        failed += 1;
+        console.error('[PayPlan Worker] Push send failed:', err);
+      }
+    })
+  );
+
+  if (staleEndpoints.length > 0) {
+    const { error: delErr } = await supabase
+      .from('push_subscriptions')
+      .delete()
+      .in('endpoint', staleEndpoints);
+
+    if (delErr) {
+      console.error(
+        '[PayPlan Worker] Failed deleting stale subscriptions:',
+        delErr
+      );
+    }
+  }
+
+  return { sent, removed, failed };
+}
+
+async function processNotificationQueue(
+  supabase: SupabaseClient,
+  vapid: VapidKeys
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+
+  const { data: queueRows, error: queueErr } = await supabase
+    .from('notification_queue')
+    .select('*')
+    .lte('send_after', nowIso)
+    .order('created_at', { ascending: true })
+    .limit(200);
+
+  if (queueErr) {
+    console.error('[PayPlan Cron] notification_queue query error:', queueErr);
+    return;
+  }
+
+  const rows = (queueRows ?? []) as NotificationQueueRow[];
+  if (rows.length === 0) return;
+
+  const groupedByList = new Map<string, NotificationQueueRow[]>();
+  for (const row of rows) {
+    const bucket = groupedByList.get(row.list_id) ?? [];
+    bucket.push(row);
+    groupedByList.set(row.list_id, bucket);
+  }
+
+  const listIds = Array.from(groupedByList.keys());
+
+  const [listsRes, membersRes] = await Promise.all([
+    supabase.from('lists').select('id, title').in('id', listIds),
+    supabase.from('list_members').select('list_id, user_id').in('list_id', listIds),
+  ]);
+
+  if (listsRes.error) {
+    console.error('[PayPlan Cron] lists query error:', listsRes.error);
+    return;
+  }
+  if (membersRes.error) {
+    console.error('[PayPlan Cron] list_members query error:', membersRes.error);
+    return;
+  }
+
+  const listTitleById = new Map<string, string>();
+  for (const l of (listsRes.data ?? []) as { id: string; title: string }[]) {
+    listTitleById.set(l.id, l.title);
+  }
+
+  const membersByList = new Map<string, string[]>();
+  for (const m of (membersRes.data ?? []) as {
+    list_id: string;
+    user_id: string;
+  }[]) {
+    const arr = membersByList.get(m.list_id) ?? [];
+    arr.push(m.user_id);
+    membersByList.set(m.list_id, arr);
+  }
+
+  for (const [listId, listRows] of groupedByList.entries()) {
+    const listTitle = listTitleById.get(listId) ?? 'PayPlan';
+    const memberIds = membersByList.get(listId) ?? [];
+
+    for (const recipientId of memberIds) {
+      const itemsForRecipient = listRows.filter(
+        (r) => r.author_id !== recipientId
+      );
+      if (itemsForRecipient.length === 0) continue;
+
+      const titles = itemsForRecipient
+        .map((r) => (r.item_title ?? r.title ?? '').trim())
+        .filter(Boolean);
+
+      const previewList = titles.slice(0, 3).join(', ');
+      const suffix = titles.length > 3 ? '…' : '';
+      const count = itemsForRecipient.length;
+      const word = pluralizeRu(count, 'позиция', 'позиции', 'позиций');
+
+      const body = previewList
+        ? `Добавлено ${count} ${word}: ${previewList}${suffix}`
+        : `Добавлено ${count} ${word}`;
+
+      await sendWebPushToUsers(supabase, vapid, {
+        userIds: [recipientId],
+        title: listTitle,
+        body,
+        url: '/',
+        tag: `queue-${listId}`,
+      });
+    }
+  }
+
+  const processedIds = rows.map((r) => r.id);
+  const { error: deleteErr } = await supabase
+    .from('notification_queue')
+    .delete()
+    .in('id', processedIds);
+
+  if (deleteErr) {
+    console.error('[PayPlan Cron] Failed clearing notification_queue:', deleteErr);
+  }
+}
+
+const WEEKDAY_MAP: Record<string, number> = {
+  sun: 0,
+  mon: 1,
+  tue: 2,
+  wed: 3,
+  thu: 4,
+  fri: 5,
+  sat: 6,
+};
+
+function getZonedNow(
+  timeZone: string,
+  now: Date
+): { date: string; hhmm: string; dayOfWeek: number } | null {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour12: false,
+      weekday: 'short',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const parts = formatter.formatToParts(now);
+    const get = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((p) => p.type === type)?.value ?? '';
+
+    const year = get('year');
+    const month = get('month');
+    const day = get('day');
+    let hour = get('hour');
+    const minute = get('minute');
+    if (hour === '24') hour = '00';
+
+    const weekdayKey = get('weekday').toLowerCase().slice(0, 3);
+    const dayOfWeek = WEEKDAY_MAP[weekdayKey];
+    if (dayOfWeek === undefined || !year || !month || !day || !hour || !minute) {
+      return null;
+    }
+
+    return {
+      date: `${year}-${month}-${day}`,
+      hhmm: `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`,
+      dayOfWeek,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeTimeHHMM(raw: string | null): string | null {
+  if (!raw) return null;
+  const match = raw.trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
+function matchesDigestDay(
+  days: (number | string)[] | null,
+  dayOfWeek: number
+): boolean {
+  if (!Array.isArray(days) || days.length === 0) return false;
+  const shortKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  const isoDay = dayOfWeek === 0 ? 7 : dayOfWeek;
+
+  return days.some((d) => {
+    if (typeof d === 'number') {
+      return d === dayOfWeek || (dayOfWeek === 0 && d === 7);
+    }
+    const lower = String(d).trim().toLowerCase();
+    return (
+      lower === String(dayOfWeek) ||
+      lower === String(isoDay) ||
+      lower.startsWith(shortKeys[dayOfWeek])
+    );
+  });
+}
+
+async function processEveningDigests(
+  supabase: SupabaseClient,
+  vapid: VapidKeys
+): Promise<void> {
+  const now = new Date();
+  const nowMs = now.getTime();
+
+  const { data: settingsRows, error: settingsErr } = await supabase
+    .from('notification_settings')
+    .select('*')
+    .eq('digest_enabled', true);
+
+  if (settingsErr) {
+    console.error('[PayPlan Cron] notification_settings query error:', settingsErr);
+    return;
+  }
+
+  const settings = (settingsRows ?? []) as NotificationSettingsRow[];
+  if (settings.length === 0) return;
+
+  for (const setting of settings) {
+    const tz = setting.timezone?.trim() || 'UTC';
+    const zoned = getZonedNow(tz, now);
+    if (!zoned) continue;
+
+    if (setting.last_digest_date === zoned.date) continue;
+
+    const targetTime = normalizeTimeHHMM(setting.digest_time);
+    if (!targetTime || targetTime !== zoned.hhmm) continue;
+
+    if (!matchesDigestDay(setting.digest_days, zoned.dayOfWeek)) continue;
+
+    // Resolve target lists (selected list_ids or all lists user belongs to)
+    let targetListIds = (setting.list_ids ?? []).filter(Boolean);
+    if (targetListIds.length === 0) {
+      const { data: userLists, error: ulErr } = await supabase
+        .from('list_members')
+        .select('list_id')
+        .eq('user_id', setting.user_id);
+
+      if (ulErr) continue;
+      targetListIds = ((userLists ?? []) as { list_id: string }[]).map(
+        (r) => r.list_id
+      );
+    }
+
+    if (targetListIds.length === 0) continue;
+
+    // Check whether ANY member of the selected lists is currently in "Я в магазине" mode
+    const { data: listMembersRows, error: lmErr } = await supabase
+      .from('list_members')
+      .select('user_id, in_store_until')
+      .in('list_id', targetListIds);
+
+    if (lmErr) continue;
+
+    const members = (listMembersRows ?? []) as {
+      user_id: string;
+      in_store_until?: string | null;
+    }[];
+
+    const anyMemberInStoreOnList = members.some(
+      (m) => m.in_store_until && new Date(m.in_store_until).getTime() > nowMs
+    );
+    if (anyMemberInStoreOnList) continue;
+
+    const memberUserIds = Array.from(new Set(members.map((m) => m.user_id)));
+    if (memberUserIds.length > 0) {
+      const { data: memberSettings } = await supabase
+        .from('notification_settings')
+        .select('user_id, in_store_until')
+        .in('user_id', memberUserIds);
+
+      const anySettingInStore = (
+        (memberSettings ?? []) as {
+          user_id: string;
+          in_store_until?: string | null;
+        }[]
+      ).some(
+        (s) => s.in_store_until && new Date(s.in_store_until).getTime() > nowMs
+      );
+      if (anySettingInStore) continue;
+    }
+
+    // Count unbought items in selected lists
+    const { data: unboughtItems, error: itemsErr } = await supabase
+      .from('items')
+      .select('priority')
+      .in('list_id', targetListIds)
+      .eq('is_bought', false)
+      .in('priority', ['today', 'planned']);
+
+    if (itemsErr) continue;
+
+    let todayCount = 0;
+    let plannedCount = 0;
+    for (const item of (unboughtItems ?? []) as { priority: string }[]) {
+      if (item.priority === 'today') todayCount += 1;
+      else if (item.priority === 'planned') plannedCount += 1;
+    }
+
+    if (todayCount === 0) continue;
+
+    const todayWord = pluralizeRu(todayCount, 'покупка', 'покупки', 'покупок');
+    const tail =
+      plannedCount > 0 ? ` · Ещё ${plannedCount} в разделе «В планах»` : '';
+
+    await sendWebPushToUsers(supabase, vapid, {
+      userIds: [setting.user_id],
+      title: 'Незабудь — покупки на сегодня',
+      body: `Сегодня: ${todayCount} ${todayWord}${tail}`,
+      url: '/',
+      tag: `digest-${zoned.date}`,
+    });
+
+    await supabase
+      .from('notification_settings')
+      .update({ last_digest_date: zoned.date })
+      .eq('user_id', setting.user_id);
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === '/api/push/send' && request.method === 'POST') {
+      try {
+        const body = (await request.json()) as Partial<SendPushRequest>;
+        if (
+          !Array.isArray(body.userIds) ||
+          typeof body.title !== 'string' ||
+          typeof body.body !== 'string'
+        ) {
+          return jsonResponse(
+            { error: 'Expected { userIds, title, body, url?, tag? }' },
+            400
+          );
+        }
+
+        const supabase = createAdminSupabase(env);
+        const vapid = getVapidKeys(env);
+        const result = await sendWebPushToUsers(supabase, vapid, {
+          userIds: body.userIds,
+          title: body.title,
+          body: body.body,
+          url: body.url,
+          tag: body.tag,
+        });
+
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Internal server error';
+        return jsonResponse({ ok: false, error: msg }, 500);
+      }
+    }
+
+    if (url.pathname === '/api/push/test' && request.method === 'POST') {
+      try {
+        const body = (await request.json()) as { userId?: string };
+        const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
+
+        if (!userId) {
+          return jsonResponse({ error: 'Expected { userId }' }, 400);
+        }
+
+        const supabase = createAdminSupabase(env);
+        const vapid = getVapidKeys(env);
+        const result = await sendWebPushToUsers(supabase, vapid, {
+          userIds: [userId],
+          title: 'Незабудь',
+          body: 'Уведомления работают!',
+          url: '/',
+          tag: 'payplan-test',
+        });
+
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Internal server error';
+        return jsonResponse({ ok: false, error: msg }, 500);
+      }
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      return jsonResponse({ error: 'Not found' }, 404);
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(
+      (async () => {
+        try {
+          const supabase = createAdminSupabase(env);
+          const vapid = getVapidKeys(env);
+          await Promise.all([
+            processNotificationQueue(supabase, vapid),
+            processEveningDigests(supabase, vapid),
+          ]);
+        } catch (err) {
+          console.error('[PayPlan Cron] Scheduled run failed:', err);
+        }
+      })()
+    );
+  },
+} satisfies ExportedHandler<Env>;

@@ -131,6 +131,7 @@ export function App() {
   const [isProfileSheetOpen, setIsProfileSheetOpen] = useState(false);
   const [pushStatus, setPushStatus] = useState<PushToggleStatus>('disabled');
   const [pushBusy, setPushBusy] = useState(false);
+  const [testPushBusy, setTestPushBusy] = useState(false);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -229,6 +230,48 @@ export function App() {
       setPushBusy(false);
     }
   }, [session?.user?.id, pushBusy, pushStatus, showToast]);
+
+  const handleTestPush = useCallback(async () => {
+    if (!session?.user?.id || testPushBusy) return;
+
+    setTestPushBusy(true);
+    try {
+      const res = await fetch('/api/push/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: session.user.id }),
+      });
+
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        showToast(
+          'Сервер /api/push/test доступен через wrangler dev или после деплоя на Cloudflare'
+        );
+        return;
+      }
+
+      const data = (await res.json()) as {
+        ok?: boolean;
+        sent?: number;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok) {
+        showToast(data.error ?? 'Не удалось отправить тестовый пуш');
+        return;
+      }
+
+      if ((data.sent ?? 0) > 0) {
+        showToast('Тестовый пуш отправлен!', 'success');
+      } else {
+        showToast('Активная подписка не найдена — сначала включите уведомления');
+      }
+    } catch {
+      showToast('Не удалось обратиться к /api/push/test');
+    } finally {
+      setTestPushBusy(false);
+    }
+  }, [session?.user?.id, testPushBusy, showToast]);
 
   // Save invite token from URL into sessionStorage immediately if present
   useEffect(() => {
@@ -975,7 +1018,9 @@ export function App() {
           user={session.user}
           pushStatus={pushStatus}
           pushBusy={pushBusy}
+          testPushBusy={testPushBusy}
           onTogglePush={handleTogglePush}
+          onTestPush={handleTestPush}
           onUserUpdated={(updatedUser) =>
             setSession((prev) => (prev ? { ...prev, user: updatedUser } : prev))
           }

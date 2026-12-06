@@ -7,6 +7,7 @@ import {
   BellOff,
   Loader2,
   Lock,
+  Send,
   User,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
@@ -26,7 +27,9 @@ interface ProfileSheetProps {
   user: SupabaseUser;
   pushStatus: PushToggleStatus;
   pushBusy?: boolean;
+  testPushBusy?: boolean;
   onTogglePush: () => void;
+  onTestPush: () => void;
   onUserUpdated: (user: SupabaseUser) => void;
   onNotify: (message: string, tone?: 'info' | 'success') => void;
 }
@@ -37,7 +40,9 @@ export function ProfileSheet({
   user,
   pushStatus,
   pushBusy = false,
+  testPushBusy = false,
   onTogglePush,
+  onTestPush,
   onUserUpdated,
   onNotify,
 }: ProfileSheetProps) {
@@ -363,6 +368,20 @@ export function ProfileSheet({
                 <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
               </span>
             ) : null}
+          </button>
+
+          <button
+            type="button"
+            disabled={testPushBusy || pushBusy || pushStatus === 'unsupported'}
+            onClick={onTestPush}
+            className="mt-2 w-full py-2.5 px-3.5 rounded-2xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 active:scale-[0.99] disabled:opacity-50 transition-all text-xs font-semibold flex items-center justify-center gap-2"
+          >
+            {testPushBusy ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Send className="w-3.5 h-3.5 text-blue-600" />
+            )}
+            <span>Тест пуша</span>
           </button>
         </div>
 
