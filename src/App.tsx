@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { AlertTriangle, Database, Loader2 } from 'lucide-react';
+import { type AppSection } from './components/AppTopHeader';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { AuthScreen } from './components/AuthScreen';
 import { CreatePlanSheet } from './components/CreatePlanSheet';
+import { CreateWishlistSheet } from './components/CreateWishlistSheet';
 import { DashboardScreen } from './components/DashboardScreen';
+import { GuestWishlistScreen } from './components/GuestWishlistScreen';
 import { PlanDetailScreen } from './components/PlanDetailScreen';
 import { ProfileSheet } from './components/ProfileSheet';
 import { ShareSheet } from './components/ShareSheet';
 import { Toast } from './components/Toast';
+import { WishlistDetailScreen } from './components/WishlistDetailScreen';
+import { WishlistsScreen } from './components/WishlistsScreen';
 import {
   acceptInviteInDb,
   clearBoughtItemsInDb,
@@ -27,6 +32,19 @@ import {
   type DbItemRow,
   type DbListRow,
 } from './lib/payplanApi';
+import {
+  createWishlistInDb,
+  createWishlistItemInDb,
+  deleteWishlistInDb,
+  deleteWishlistItemInDb,
+  fetchWishlistsData,
+  mapWishlistItemRow,
+  mapWishlistRow,
+  updateWishlistInDb,
+  updateWishlistItemInDb,
+  type DbWishlistItemRow,
+  type DbWishlistRow,
+} from './lib/wishlistApi';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import { useAppUpdate } from './utils/appUpdate';
 import { extractDisplayName, extractUserLogin } from './utils/auth';
@@ -46,6 +64,10 @@ import type {
   Priority,
   ShoppingItem,
   ShoppingList,
+  Wishlist,
+  WishlistItem,
+  WishlistPriority,
+  WishlistVisibilityMode,
 } from './types';
 
 function isInStoreActive(until?: string | null, nowMs: number = Date.now()): boolean {
@@ -64,6 +86,16 @@ const PENDING_INVITE_KEY = 'payplan_pending_invite_token';
 
 function extractInviteToken(pathname: string): string | null {
   const match = pathname.match(/^\/invite\/([^/]+)\/?$/);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]).trim() || null;
+  } catch {
+    return match[1].trim() || null;
+  }
+}
+
+function extractWishlistShareToken(pathname: string): string | null {
+  const match = pathname.match(/^\/w\/([^/]+)\/?$/);
   if (!match) return null;
   try {
     return decodeURIComponent(match[1]).trim() || null;
@@ -111,9 +143,14 @@ function formatSupabaseError(err: unknown, fallback: string): string {
 }
 
 export function App() {
-  const [session, setSession] = useState<Session | null>(null);
-  const [authLoading, setAuthLoading] = useState(isSupabaseConfigured);
+  const publicWishlistToken = extractWishlistShareToken(window.location.pathname);
 
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(
+    isSupabaseConfigured && !publicWishlistToken
+  );
+
+  const [activeSection, setActiveSection] = useState<AppSection>('shopping');
   const [lists, setLists] = useState<ShoppingList[]>([]);
   const [items, setItems] = useState<ShoppingItem[]>([]);
   const [rolesByListId, setRolesByListId] = useState<Record<string, ListRole>>(
@@ -126,6 +163,15 @@ export function App() {
     Record<string, ListMemberState[]>
   >({});
   const [dataLoading, setDataLoading] = useState(false);
+
+  const [wishlists, setWishlists] = useState<Wishlist[]>([]);
+  const [wishlistItems, setWishlistItems] = useState<WishlistItem[]>([]);
+  const [wishlistsLoading, setWishlistsLoading] = useState(false);
+  const [selectedWishlistId, setSelectedWishlistId] = useState<string | null>(
+    null
+  );
+  const [isWishlistSheetOpen, setIsWishlistSheetOpen] = useState(false);
+  const [editingWishlist, setEditingWishlist] = useState<Wishlist | null>(null);
 
   const [inviteProcessing, setInviteProcessing] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -345,7 +391,7 @@ export function App() {
 
   // Auth lifecycle
   useEffect(() => {
-    if (!supabase) {
+    if (publicWishlistToken || !supabase) {
       setAuthLoading(false);
       return;
     }
@@ -371,6 +417,10 @@ export function App() {
         setMembersByListId({});
         setSelectedListId(null);
         setIsShareSheetOpen(false);
+        setWishlists([]);
+        setWishlistItems([]);
+        setSelectedWishlistId(null);
+        setActiveSection('shopping');
       }
     });
 
@@ -378,13 +428,13 @@ export function App() {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [publicWishlistToken]);
 
   // Data loading + pending invite processing + Realtime subscription
   useEffect(() => {
     const client = supabase;
     const userId = session?.user?.id;
-    if (!client || !userId) return;
+    if (publicWishlistToken || !client || !userId) return;
 
     let cancelled = false;
 
@@ -437,14 +487,23 @@ export function App() {
       }
 
       setDataLoading(true);
+      setWishlistsLoading(true);
       try {
-        const data = await fetchWorkspaceData(client, userId);
+        const [data, wlData] = await Promise.all([
+          fetchWorkspaceData(client, userId),
+          fetchWishlistsData(client, userId).catch((wlErr) => {
+            console.warn('[PayPlan] fetchWishlistsData skipped:', wlErr);
+            return { wishlists: [] as Wishlist[], wishlistItems: [] as WishlistItem[] };
+          }),
+        ]);
         if (cancelled) return;
         setLists(data.lists);
         setItems(data.items);
         setRolesByListId(data.rolesByListId);
         setMemberCountsByListId(data.memberCountsByListId);
         setMembersByListId(data.membersByListId);
+        setWishlists(wlData.wishlists);
+        setWishlistItems(wlData.wishlistItems);
       } catch (err) {
         console.error('[PayPlan] fetchWorkspaceData error:', err);
         if (!cancelled) {
@@ -453,11 +512,25 @@ export function App() {
           );
         }
       } finally {
-        if (!cancelled) setDataLoading(false);
+        if (!cancelled) {
+          setDataLoading(false);
+          setWishlistsLoading(false);
+        }
       }
     };
 
     loadAllAndProcessInvite();
+
+    // Also load wishlists when returning from an invite link
+    if (getPendingInviteToken()) {
+      fetchWishlistsData(client, userId)
+        .then((wlData) => {
+          if (cancelled) return;
+          setWishlists(wlData.wishlists);
+          setWishlistItems(wlData.wishlistItems);
+        })
+        .catch(() => {});
+    }
 
     const channelId = `payplan-realtime-${userId}-${Date.now()}-${Math.random()
       .toString(36)
@@ -724,6 +797,64 @@ export function App() {
           }
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'wishlists' },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const added = mapWishlistRow(payload.new as DbWishlistRow);
+            if (added.userId !== userId) return;
+            setWishlists((prev) =>
+              prev.some((w) => w.id === added.id)
+                ? prev.map((w) => (w.id === added.id ? added : w))
+                : [added, ...prev]
+            );
+          } else if (payload.eventType === 'UPDATE') {
+            const updated = mapWishlistRow(payload.new as DbWishlistRow);
+            if (updated.userId !== userId) return;
+            setWishlists((prev) =>
+              prev.some((w) => w.id === updated.id)
+                ? prev.map((w) => (w.id === updated.id ? updated : w))
+                : [updated, ...prev]
+            );
+          } else if (payload.eventType === 'DELETE') {
+            const deletedId = (payload.old as { id?: string })?.id;
+            if (!deletedId) return;
+            setWishlists((prev) => prev.filter((w) => w.id !== deletedId));
+            setWishlistItems((prev) =>
+              prev.filter((i) => i.wishlistId !== deletedId)
+            );
+            setSelectedWishlistId((prev) => (prev === deletedId ? null : prev));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'wishlist_items' },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const added = mapWishlistItemRow(payload.new as DbWishlistItemRow);
+            setWishlistItems((prev) =>
+              prev.some((i) => i.id === added.id)
+                ? prev.map((i) => (i.id === added.id ? added : i))
+                : [added, ...prev]
+            );
+          } else if (payload.eventType === 'UPDATE') {
+            const updated = mapWishlistItemRow(
+              payload.new as DbWishlistItemRow
+            );
+            setWishlistItems((prev) =>
+              prev.some((i) => i.id === updated.id)
+                ? prev.map((i) => (i.id === updated.id ? updated : i))
+                : [updated, ...prev]
+            );
+          } else if (payload.eventType === 'DELETE') {
+            const deletedId = (payload.old as { id?: string })?.id;
+            if (!deletedId) return;
+            setWishlistItems((prev) => prev.filter((i) => i.id !== deletedId));
+          }
+        }
+      )
       .subscribe((status, err) => {
         if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           console.error('[PayPlan Realtime] subscription issue:', status, err);
@@ -734,12 +865,27 @@ export function App() {
       cancelled = true;
       client.removeChannel(channel);
     };
-  }, [session?.user?.id, showToast]);
+  }, [session?.user?.id, showToast, publicWishlistToken]);
 
   const selectedPlan =
     selectedListId !== null
       ? lists.find((l) => l.id === selectedListId) ?? null
       : null;
+
+  const selectedWishlist =
+    selectedWishlistId !== null
+      ? wishlists.find((w) => w.id === selectedWishlistId) ?? null
+      : null;
+
+  const handleSelectSection = useCallback((section: AppSection) => {
+    setActiveSection(section);
+    if (section === 'shopping') {
+      setSelectedWishlistId(null);
+    } else {
+      setSelectedListId(null);
+      setIsShareSheetOpen(false);
+    }
+  }, []);
 
   const selectedPlanRole: ListRole =
     selectedPlan ? rolesByListId[selectedPlan.id] ?? 'owner' : 'owner';
@@ -1124,10 +1270,222 @@ export function App() {
     setMemberCountsByListId((prev) => ({ ...prev, [listId]: count }));
   }, []);
 
+  // --- Wishlist Handlers ---
+
+  const handleSaveWishlist = async (data: {
+    title: string;
+    description?: string;
+  }) => {
+    if (!supabase || !session?.user) return;
+
+    if (editingWishlist) {
+      const targetId = editingWishlist.id;
+      const prevSnapshot = wishlists;
+      setWishlists((prev) =>
+        prev.map((w) =>
+          w.id === targetId
+            ? { ...w, title: data.title, description: data.description }
+            : w
+        )
+      );
+      try {
+        const updated = await updateWishlistInDb(
+          supabase,
+          targetId,
+          session.user.id,
+          {
+            title: data.title,
+            description: data.description ?? null,
+          }
+        );
+        setWishlists((prev) =>
+          prev.map((w) => (w.id === targetId ? updated : w))
+        );
+        showToast('Вишлист обновлён', 'success');
+      } catch (err) {
+        console.error('[PayPlan] updateWishlist error:', err);
+        setWishlists(prevSnapshot);
+        showToast(formatSupabaseError(err, 'Не удалось обновить вишлист'));
+      }
+      return;
+    }
+
+    try {
+      const created = await createWishlistInDb(supabase, session.user.id, {
+        title: data.title,
+        description: data.description,
+      });
+      setWishlists((prev) =>
+        prev.some((w) => w.id === created.id) ? prev : [created, ...prev]
+      );
+      showToast(`Вишлист «${data.title}» создан`, 'success');
+    } catch (err) {
+      console.error('[PayPlan] createWishlist error:', err);
+      showToast(formatSupabaseError(err, 'Не удалось создать вишлист'));
+    }
+  };
+
+  const handleDeleteWishlist = async (wishlistId: string) => {
+    if (!supabase || !session?.user) return;
+    const target = wishlists.find((w) => w.id === wishlistId);
+    const prevWishlists = wishlists;
+    const prevItems = wishlistItems;
+
+    setWishlists((prev) => prev.filter((w) => w.id !== wishlistId));
+    setWishlistItems((prev) =>
+      prev.filter((i) => i.wishlistId !== wishlistId)
+    );
+    if (selectedWishlistId === wishlistId) {
+      setSelectedWishlistId(null);
+    }
+
+    try {
+      await deleteWishlistInDb(supabase, wishlistId, session.user.id);
+      if (target) {
+        showToast(`Вишлист «${target.title}» удалён`);
+      }
+    } catch (err) {
+      console.error('[PayPlan] deleteWishlist error:', err);
+      setWishlists(prevWishlists);
+      setWishlistItems(prevItems);
+      showToast(formatSupabaseError(err, 'Не удалось удалить вишлист'));
+    }
+  };
+
+  const handleChangeWishlistVisibility = async (
+    mode: WishlistVisibilityMode
+  ) => {
+    if (!supabase || !session?.user || !selectedWishlistId) return;
+    const prevSnapshot = wishlists;
+    setWishlists((prev) =>
+      prev.map((w) =>
+        w.id === selectedWishlistId ? { ...w, visibilityMode: mode } : w
+      )
+    );
+
+    try {
+      await updateWishlistInDb(supabase, selectedWishlistId, session.user.id, {
+        visibilityMode: mode,
+      });
+    } catch (err) {
+      console.error('[PayPlan] updateWishlistVisibility error:', err);
+      setWishlists(prevSnapshot);
+      showToast(formatSupabaseError(err, 'Не удалось изменить видимость'));
+    }
+  };
+
+  const handleSaveWishlistItem = async (data: {
+    id?: string;
+    title: string;
+    priority: WishlistPriority;
+    url?: string;
+    price?: string;
+    comment?: string;
+  }) => {
+    if (!supabase || !selectedWishlistId) return;
+
+    if (data.id) {
+      const targetId = data.id;
+      const prevSnapshot = wishlistItems;
+      setWishlistItems((prev) =>
+        prev.map((item) =>
+          item.id === targetId
+            ? {
+                ...item,
+                title: data.title,
+                priority: data.priority,
+                url: data.url,
+                price: data.price,
+                comment: data.comment,
+              }
+            : item
+        )
+      );
+
+      try {
+        const updated = await updateWishlistItemInDb(supabase, targetId, {
+          title: data.title,
+          priority: data.priority,
+          url: data.url ?? null,
+          price: data.price ?? null,
+          comment: data.comment ?? null,
+        });
+        setWishlistItems((prev) =>
+          prev.map((item) => (item.id === targetId ? updated : item))
+        );
+        showToast('Хотелка обновлена', 'success');
+      } catch (err) {
+        console.error('[PayPlan] updateWishlistItem error:', err);
+        setWishlistItems(prevSnapshot);
+        showToast(formatSupabaseError(err, 'Не удалось сохранить изменения'));
+      }
+      return;
+    }
+
+    try {
+      const created = await createWishlistItemInDb(
+        supabase,
+        selectedWishlistId,
+        data
+      );
+      setWishlistItems((prev) =>
+        prev.some((i) => i.id === created.id) ? prev : [created, ...prev]
+      );
+      showToast('Хотелка добавлена', 'success');
+    } catch (err) {
+      console.error('[PayPlan] createWishlistItem error:', err);
+      showToast(formatSupabaseError(err, 'Не удалось добавить хотелку'));
+    }
+  };
+
+  const handleToggleWishlistReceived = async (itemId: string) => {
+    if (!supabase) return;
+    const target = wishlistItems.find((i) => i.id === itemId);
+    if (!target) return;
+
+    const prevSnapshot = wishlistItems;
+    const nextReceived = !target.isReceived;
+    setWishlistItems((prev) =>
+      prev.map((i) =>
+        i.id === itemId ? { ...i, isReceived: nextReceived } : i
+      )
+    );
+
+    try {
+      await updateWishlistItemInDb(supabase, itemId, {
+        isReceived: nextReceived,
+      });
+    } catch (err) {
+      console.error('[PayPlan] toggleWishlistReceived error:', err);
+      setWishlistItems(prevSnapshot);
+      showToast(formatSupabaseError(err, 'Не удалось обновить статус'));
+    }
+  };
+
+  const handleDeleteWishlistItem = async (itemId: string) => {
+    if (!supabase) return;
+    const prevSnapshot = wishlistItems;
+    setWishlistItems((prev) => prev.filter((i) => i.id !== itemId));
+
+    try {
+      await deleteWishlistItemInDb(supabase, itemId);
+      showToast('Хотелка удалена');
+    } catch (err) {
+      console.error('[PayPlan] deleteWishlistItem error:', err);
+      setWishlistItems(prevSnapshot);
+      showToast(formatSupabaseError(err, 'Не удалось удалить хотелку'));
+    }
+  };
+
   return (
     <div className="min-h-dvh bg-slate-100">
       <div className="max-w-lg mx-auto min-h-dvh bg-slate-50 sm:shadow-xl sm:shadow-slate-200/80 sm:border-x sm:border-slate-200/70 relative">
-        {!isSupabaseConfigured ? (
+        {publicWishlistToken ? (
+          <GuestWishlistScreen
+            shareToken={publicWishlistToken}
+            onNotify={showToast}
+          />
+        ) : !isSupabaseConfigured ? (
           <div className="min-h-dvh flex items-center justify-center px-5 py-10">
             <div className="w-full max-w-sm bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-4 text-center">
               <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
@@ -1200,10 +1558,54 @@ export function App() {
             onClearBought={handleClearBought}
             onNotify={(msg) => showToast(msg, 'success')}
           />
+        ) : selectedWishlist ? (
+          <WishlistDetailScreen
+            wishlist={selectedWishlist}
+            items={wishlistItems.filter(
+              (i) => i.wishlistId === selectedWishlist.id
+            )}
+            onBack={() => setSelectedWishlistId(null)}
+            onEditWishlist={(wl) => {
+              setEditingWishlist(wl);
+              setIsWishlistSheetOpen(true);
+            }}
+            onChangeVisibility={handleChangeWishlistVisibility}
+            onSaveItem={handleSaveWishlistItem}
+            onToggleReceived={handleToggleWishlistReceived}
+            onDeleteItem={handleDeleteWishlistItem}
+            onNotify={showToast}
+          />
+        ) : activeSection === 'wishlists' ? (
+          <WishlistsScreen
+            wishlists={wishlists}
+            wishlistItems={wishlistItems}
+            shoppingCount={lists.filter((l) => !l.isArchived).length}
+            userDisplayName={extractDisplayName(session.user)}
+            userLogin={extractUserLogin(session.user)}
+            isLoading={wishlistsLoading}
+            pushStatus={pushStatus}
+            pushBusy={pushBusy}
+            onSelectSection={handleSelectSection}
+            onTogglePush={handleTogglePush}
+            onEditProfile={() => setIsProfileSheetOpen(true)}
+            onSignOut={handleSignOut}
+            onOpenWishlist={(id) => setSelectedWishlistId(id)}
+            onCreateWishlistClick={() => {
+              setEditingWishlist(null);
+              setIsWishlistSheetOpen(true);
+            }}
+            onEditWishlist={(wl) => {
+              setEditingWishlist(wl);
+              setIsWishlistSheetOpen(true);
+            }}
+            onDeleteWishlist={handleDeleteWishlist}
+          />
         ) : (
           <DashboardScreen
             lists={lists}
             items={items}
+            wishlistsCount={wishlists.length}
+            onSelectSection={handleSelectSection}
             rolesByListId={rolesByListId}
             memberCountsByListId={memberCountsByListId}
             userDisplayName={extractDisplayName(session.user)}
@@ -1232,6 +1634,16 @@ export function App() {
         }}
         editingPlan={editingPlan}
         onSave={handleSavePlan}
+      />
+
+      <CreateWishlistSheet
+        isOpen={isWishlistSheetOpen}
+        onClose={() => {
+          setIsWishlistSheetOpen(false);
+          setEditingWishlist(null);
+        }}
+        editingWishlist={editingWishlist}
+        onSave={handleSaveWishlist}
       />
 
       {selectedPlan && session && (

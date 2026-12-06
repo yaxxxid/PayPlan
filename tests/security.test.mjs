@@ -397,3 +397,160 @@ describe('Worker /api/push/* Auth, IDOR & SQLi Protection', () => {
     assert.equal(workerMod.sanitizePushUrl('/invite/abc123'), '/invite/abc123');
   });
 });
+
+describe('Worker /api/wishlist/* Guest Access, Privacy, Priority Sort & Booking Protection', () => {
+  const testEnv = {
+    ASSETS: { fetch: async () => new Response('ok') },
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'service-role-test-key',
+    VAPID_PUBLIC_KEY: 'test-public',
+    VAPID_PRIVATE_KEY: 'test-private',
+  };
+
+  async function withMockFetch(handler, fn) {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = handler;
+    try {
+      await fn();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  test('GET /api/wishlist/:shareToken hides booked_by_token, marks isBookedByMe, and sorts by priority', async () => {
+    const shareToken = 'abcd1234efgh5678';
+    const myGuestToken = 'guest-token-mine-123';
+
+    await withMockFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/rest/v1/wishlists')) {
+        return new Response(
+          JSON.stringify({
+            id: VALID_UUID_1,
+            title: 'День рождения',
+            description: 'Буду рад любому подарку',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/wishlist_items')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: VALID_UUID_2,
+              title: 'Кружка',
+              url: 'javascript:alert(1)',
+              price: '500 ₽',
+              comment: null,
+              priority: 'nice_to_have',
+              is_received: false,
+              booked_by_name: 'Оля',
+              booked_by_token: 'other-guest-token-999',
+              booked_at: '2026-12-01T10:00:00Z',
+              created_at: '2026-12-01T09:00:00Z',
+            },
+            {
+              id: VALID_UUID_3,
+              title: 'Наушники',
+              url: 'https://ozon.ru/item/1',
+              price: '12000 ₽',
+              comment: 'Чёрные',
+              priority: 'really_want',
+              is_received: false,
+              booked_by_name: 'Дима',
+              booked_by_token: myGuestToken,
+              booked_at: '2026-12-01T11:00:00Z',
+              created_at: '2026-12-01T08:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    }, async () => {
+      const res = await workerMod.default.fetch(
+        new Request(`https://app.test/api/wishlist/${shareToken}`, {
+          method: 'GET',
+          headers: { 'X-Guest-Token': myGuestToken },
+        }),
+        testEnv
+      );
+
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.wishlist.title, 'День рождения');
+      assert.equal(data.items.length, 2);
+      // Sorted: really_want first, nice_to_have second
+      assert.equal(data.items[0].priority, 'really_want');
+      assert.equal(data.items[0].isBooked, true);
+      assert.equal(data.items[0].isBookedByMe, true);
+      assert.equal(data.items[0].bookedByName, 'Дима');
+      assert.equal(data.items[0].url, 'https://ozon.ru/item/1');
+
+      assert.equal(data.items[1].priority, 'nice_to_have');
+      assert.equal(data.items[1].isBooked, true);
+      assert.equal(data.items[1].isBookedByMe, false);
+      assert.equal(data.items[1].bookedByName, 'Оля');
+      // Unsafe javascript: url stripped
+      assert.equal(data.items[1].url, undefined);
+      // Secret booked_by_token never exposed
+      assert.equal('booked_by_token' in data.items[0], false);
+      assert.equal('booked_by_token' in data.items[1], false);
+    });
+  });
+
+  test('POST /book returns 409 if already booked and /unbook returns 403 for foreign guestToken', async () => {
+    const shareToken = 'abcd1234efgh5678';
+
+    await withMockFetch(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/rest/v1/wishlists')) {
+        return new Response(JSON.stringify({ id: VALID_UUID_1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/rest/v1/wishlist_items') && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({
+            id: VALID_UUID_2,
+            is_received: false,
+            booked_by_token: 'someone-elses-token-123',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('null', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }, async () => {
+      const resBookConflict = await workerMod.default.fetch(
+        new Request(`https://app.test/api/wishlist/${shareToken}/book`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: VALID_UUID_2,
+            guestName: 'Иван',
+            guestToken: 'my-guest-token-456',
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resBookConflict.status, 409);
+
+      const resUnbookForeign = await workerMod.default.fetch(
+        new Request(`https://app.test/api/wishlist/${shareToken}/unbook`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: VALID_UUID_2,
+            guestToken: 'my-guest-token-456',
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resUnbookForeign.status, 403);
+    });
+  });
+});

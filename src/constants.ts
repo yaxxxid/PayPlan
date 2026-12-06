@@ -4,6 +4,8 @@ import type {
   PlanIcon,
   Priority,
   PriorityFilter,
+  WishlistPriority,
+  WishlistVisibilityMode,
 } from './types';
 
 export const PRIORITY_FILTERS: {
@@ -141,3 +143,60 @@ export const PLAN_ICON_OPTIONS: { id: PlanIcon; label: string }[] = [
   { id: 'heart', label: 'Семья' },
   { id: 'sparkles', label: 'Разное' },
 ];
+
+export const WISHLIST_PRIORITY_META: Record<
+  WishlistPriority,
+  {
+    label: string;
+    badgeClass: string;
+    dotClass: string;
+    chipActiveClass: string;
+    order: number;
+  }
+> = {
+  really_want: {
+    label: 'Очень хочу',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    dotClass: 'bg-rose-500',
+    chipActiveClass:
+      'bg-rose-600 text-white border-rose-600 shadow-sm shadow-rose-200',
+    order: 0,
+  },
+  want: {
+    label: 'Хочу',
+    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+    dotClass: 'bg-blue-500',
+    chipActiveClass:
+      'bg-blue-600 text-white border-blue-600 shadow-sm shadow-blue-200',
+    order: 1,
+  },
+  nice_to_have: {
+    label: 'Будет приятно',
+    badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
+    dotClass: 'bg-slate-400',
+    chipActiveClass:
+      'bg-slate-700 text-white border-slate-700 shadow-sm shadow-slate-200',
+    order: 2,
+  },
+};
+
+export const WISHLIST_VISIBILITY_META: Record<
+  WishlistVisibilityMode,
+  {
+    label: string;
+    description: string;
+  }
+> = {
+  surprise: {
+    label: 'Сюрприз',
+    description: 'Брони полностью скрыты от вас',
+  },
+  status_only: {
+    label: 'Только статус',
+    description: 'Видно только «Забронировано» без имени',
+  },
+  full: {
+    label: 'Видеть всё',
+    description: 'Видно «Забронировано: Имя»',
+  },
+};

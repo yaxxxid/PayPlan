@@ -52,11 +52,54 @@ interface NotificationSettingsRow {
   last_digest_date?: string | null;
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
+    },
   });
+}
+
+const SAFE_SHARE_TOKEN_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
+const WISHLIST_PRIORITY_ORDER: Record<string, number> = {
+  really_want: 0,
+  want: 1,
+  nice_to_have: 2,
+};
+
+function parseSafeToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return SAFE_SHARE_TOKEN_REGEX.test(trimmed) ? trimmed : null;
+}
+
+function sanitizeHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function decodePathSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment).trim();
+  } catch {
+    return null;
+  }
 }
 
 function createAdminSupabase(env: Env): SupabaseClient {
@@ -749,6 +792,333 @@ export default {
         const info = extractErrorInfo(err);
         return jsonResponse(
           { ok: false, error: info.message, details: info.details },
+          500
+        );
+      }
+    }
+
+    const wishlistActionMatch = url.pathname.match(
+      /^\/api\/wishlist\/([^/]+)\/(book|unbook)$/
+    );
+    if (wishlistActionMatch && request.method === 'POST') {
+      try {
+        const shareToken = parseSafeToken(
+          decodePathSegment(wishlistActionMatch[1])
+        );
+        const action = wishlistActionMatch[2];
+        if (!shareToken) {
+          return jsonResponse({ error: 'Invalid share token' }, 400);
+        }
+
+        const body = (await request.json().catch(() => null)) as {
+          itemId?: unknown;
+          guestName?: unknown;
+          guestToken?: unknown;
+        } | null;
+
+        if (!body || !isUuid(body.itemId)) {
+          return jsonResponse({ error: 'Expected valid UUID { itemId }' }, 400);
+        }
+        const itemId = body.itemId.trim().toLowerCase();
+        const guestToken = parseSafeToken(body.guestToken);
+        if (!guestToken) {
+          return jsonResponse({ error: 'Expected valid guestToken' }, 400);
+        }
+
+        const supabase = createAdminSupabase(env);
+        const { data: wishlist, error: wlErr } = await supabase
+          .from('wishlists')
+          .select('id')
+          .eq('share_token', shareToken)
+          .maybeSingle();
+
+        if (wlErr) throw wlErr;
+        if (!wishlist) {
+          return jsonResponse({ error: 'Вишлист не найден' }, 404);
+        }
+        const wishlistId = (wishlist as { id: string }).id;
+
+        if (action === 'book') {
+          const guestName =
+            typeof body.guestName === 'string'
+              ? body.guestName.trim().slice(0, 80)
+              : '';
+          if (!guestName) {
+            return jsonResponse({ error: 'Укажите, как вас подписать' }, 400);
+          }
+
+          const { data: existing, error: itemErr } = await supabase
+            .from('wishlist_items')
+            .select('id, is_received, booked_by_token')
+            .eq('id', itemId)
+            .eq('wishlist_id', wishlistId)
+            .maybeSingle();
+
+          if (itemErr) throw itemErr;
+          if (!existing) {
+            return jsonResponse({ error: 'Подарок не найден' }, 404);
+          }
+          const existingRow = existing as {
+            id: string;
+            is_received: boolean;
+            booked_by_token: string | null;
+          };
+          if (existingRow.is_received) {
+            return jsonResponse(
+              { error: 'Подарок уже отмечен как полученный' },
+              409
+            );
+          }
+          if (existingRow.booked_by_token) {
+            return jsonResponse(
+              { error: 'Этот подарок уже забронирован' },
+              409
+            );
+          }
+
+          const bookedAt = new Date().toISOString();
+          const { data: updated, error: updErr } = await supabase
+            .from('wishlist_items')
+            .update({
+              booked_by_name: guestName,
+              booked_by_token: guestToken,
+              booked_at: bookedAt,
+            })
+            .eq('id', itemId)
+            .eq('wishlist_id', wishlistId)
+            .eq('is_received', false)
+            .is('booked_by_token', null)
+            .select('id, booked_by_name, booked_at')
+            .maybeSingle();
+
+          if (updErr) throw updErr;
+          if (!updated) {
+            return jsonResponse(
+              { error: 'Этот подарок уже забронирован' },
+              409
+            );
+          }
+
+          const updatedRow = updated as {
+            id: string;
+            booked_by_name: string | null;
+            booked_at: string | null;
+          };
+          return jsonResponse(
+            {
+              ok: true,
+              item: {
+                id: updatedRow.id,
+                isBooked: true,
+                bookedByName: updatedRow.booked_by_name ?? guestName,
+                isBookedByMe: true,
+                bookedAt: updatedRow.booked_at ?? bookedAt,
+              },
+            },
+            200,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+
+        // action === 'unbook'
+        const { data: existing, error: itemErr } = await supabase
+          .from('wishlist_items')
+          .select('id, booked_by_token')
+          .eq('id', itemId)
+          .eq('wishlist_id', wishlistId)
+          .maybeSingle();
+
+        if (itemErr) throw itemErr;
+        if (!existing) {
+          return jsonResponse({ error: 'Подарок не найден' }, 404);
+        }
+        const existingRow = existing as {
+          id: string;
+          booked_by_token: string | null;
+        };
+
+        if (!existingRow.booked_by_token) {
+          return jsonResponse(
+            {
+              ok: true,
+              item: {
+                id: existingRow.id,
+                isBooked: false,
+                bookedByName: null,
+                isBookedByMe: false,
+                bookedAt: null,
+              },
+            },
+            200,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+
+        if (existingRow.booked_by_token !== guestToken) {
+          return jsonResponse(
+            { error: 'Можно снять только свою бронь' },
+            403
+          );
+        }
+
+        const { data: updated, error: updErr } = await supabase
+          .from('wishlist_items')
+          .update({
+            booked_by_name: null,
+            booked_by_token: null,
+            booked_at: null,
+          })
+          .eq('id', itemId)
+          .eq('wishlist_id', wishlistId)
+          .eq('booked_by_token', guestToken)
+          .select('id')
+          .maybeSingle();
+
+        if (updErr) throw updErr;
+        if (!updated) {
+          return jsonResponse(
+            { error: 'Не удалось снять бронь' },
+            409
+          );
+        }
+
+        return jsonResponse(
+          {
+            ok: true,
+            item: {
+              id: itemId,
+              isBooked: false,
+              bookedByName: null,
+              isBookedByMe: false,
+              bookedAt: null,
+            },
+          },
+          200,
+          { 'Cache-Control': 'no-store' }
+        );
+      } catch (err) {
+        console.error('[PayPlan Worker] /api/wishlist action error:', err);
+        const info = extractErrorInfo(err);
+        return jsonResponse(
+          { error: info.message, details: info.details },
+          500
+        );
+      }
+    }
+
+    const wishlistGetMatch = url.pathname.match(/^\/api\/wishlist\/([^/]+)$/);
+    if (wishlistGetMatch && request.method === 'GET') {
+      try {
+        const shareToken = parseSafeToken(
+          decodePathSegment(wishlistGetMatch[1])
+        );
+        if (!shareToken) {
+          return jsonResponse({ error: 'Invalid share token' }, 400);
+        }
+
+        const guestToken = parseSafeToken(
+          request.headers.get('X-Guest-Token') ??
+            url.searchParams.get('guestToken')
+        );
+
+        const supabase = createAdminSupabase(env);
+        const { data: wishlist, error: wlErr } = await supabase
+          .from('wishlists')
+          .select('id, title, description')
+          .eq('share_token', shareToken)
+          .maybeSingle();
+
+        if (wlErr) throw wlErr;
+        if (!wishlist) {
+          return jsonResponse({ error: 'Вишлист не найден' }, 404);
+        }
+        const wlRow = wishlist as {
+          id: string;
+          title: string;
+          description: string | null;
+        };
+
+        const { data: rawItems, error: itemsErr } = await supabase
+          .from('wishlist_items')
+          .select(
+            'id, title, url, price, comment, priority, is_received, booked_by_name, booked_by_token, booked_at, created_at'
+          )
+          .eq('wishlist_id', wlRow.id)
+          .eq('is_received', false)
+          .order('created_at', { ascending: false });
+
+        if (itemsErr) throw itemsErr;
+
+        const items = ((rawItems ?? []) as {
+          id: string;
+          title: string;
+          url: string | null;
+          price: string | null;
+          comment: string | null;
+          priority: string;
+          is_received: boolean;
+          booked_by_name: string | null;
+          booked_by_token: string | null;
+          booked_at: string | null;
+          created_at: string;
+        }[])
+          .map((row) => {
+            const isBooked = Boolean(row.booked_by_token);
+            const isBookedByMe = Boolean(
+              guestToken &&
+                row.booked_by_token &&
+                row.booked_by_token === guestToken
+            );
+            const priority =
+              row.priority === 'really_want' ||
+              row.priority === 'want' ||
+              row.priority === 'nice_to_have'
+                ? row.priority
+                : 'want';
+
+            return {
+              id: row.id,
+              title: row.title,
+              url: sanitizeHttpUrl(row.url) ?? undefined,
+              price: row.price?.trim() || undefined,
+              comment: row.comment?.trim() || undefined,
+              priority,
+              isReceived: Boolean(row.is_received),
+              isBooked,
+              bookedByName: isBooked
+                ? row.booked_by_name?.trim() || 'Гость'
+                : undefined,
+              isBookedByMe,
+              bookedAt: isBooked ? (row.booked_at ?? undefined) : undefined,
+              createdAt: row.created_at,
+            };
+          })
+          .sort((a, b) => {
+            const pa = WISHLIST_PRIORITY_ORDER[a.priority] ?? 1;
+            const pb = WISHLIST_PRIORITY_ORDER[b.priority] ?? 1;
+            if (pa !== pb) return pa - pb;
+            return (
+              new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            );
+          });
+
+        return jsonResponse(
+          {
+            wishlist: {
+              id: wlRow.id,
+              title: wlRow.title,
+              description: wlRow.description?.trim() || undefined,
+            },
+            items,
+          },
+          200,
+          { 'Cache-Control': 'no-store' }
+        );
+      } catch (err) {
+        console.error('[PayPlan Worker] GET /api/wishlist error:', err);
+        const info = extractErrorInfo(err);
+        return jsonResponse(
+          { error: info.message, details: info.details },
           500
         );
       }

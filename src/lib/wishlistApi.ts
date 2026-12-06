@@ -1,0 +1,520 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type {
+  GuestWishlist,
+  GuestWishlistItem,
+  Wishlist,
+  WishlistItem,
+  WishlistPriority,
+  WishlistVisibilityMode,
+} from '../types';
+import { assertUuid, sanitizeHttpUrl } from './payplanApi';
+
+export interface DbWishlistRow {
+  id: string;
+  user_id: string;
+  title: string;
+  description: string | null;
+  share_token: string;
+  visibility_mode: string;
+  created_at: string;
+}
+
+export interface DbWishlistItemRow {
+  id: string;
+  wishlist_id: string;
+  title: string;
+  url: string | null;
+  price: string | null;
+  comment: string | null;
+  priority: string;
+  is_received: boolean;
+  booked_by_name: string | null;
+  booked_by_token: string | null;
+  booked_at: string | null;
+  created_at: string;
+}
+
+const VALID_VISIBILITY_MODES = new Set<WishlistVisibilityMode>([
+  'surprise',
+  'status_only',
+  'full',
+]);
+
+const VALID_WISHLIST_PRIORITIES = new Set<WishlistPriority>([
+  'really_want',
+  'want',
+  'nice_to_have',
+]);
+
+const GUEST_TOKEN_KEY = 'nezabud_wishlist_guest_token';
+const GUEST_NAME_KEY = 'nezabud_wishlist_guest_name';
+const SAFE_TOKEN_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
+
+export function mapWishlistRow(row: DbWishlistRow): Wishlist {
+  const visibilityMode = VALID_VISIBILITY_MODES.has(
+    row.visibility_mode as WishlistVisibilityMode
+  )
+    ? (row.visibility_mode as WishlistVisibilityMode)
+    : 'surprise';
+
+  return {
+    id: row.id,
+    userId: row.user_id,
+    title: row.title,
+    description: row.description?.trim() || undefined,
+    shareToken: row.share_token,
+    visibilityMode,
+    createdAt: row.created_at,
+  };
+}
+
+export function mapWishlistItemRow(row: DbWishlistItemRow): WishlistItem {
+  const priority = VALID_WISHLIST_PRIORITIES.has(
+    row.priority as WishlistPriority
+  )
+    ? (row.priority as WishlistPriority)
+    : 'want';
+  const isBooked = Boolean(row.booked_by_token);
+
+  return {
+    id: row.id,
+    wishlistId: row.wishlist_id,
+    title: row.title,
+    url: sanitizeHttpUrl(row.url ?? '') ?? undefined,
+    price: row.price?.trim() || undefined,
+    comment: row.comment?.trim() || undefined,
+    priority,
+    isReceived: Boolean(row.is_received),
+    isBooked,
+    bookedByName: isBooked
+      ? row.booked_by_name?.trim() || 'Гость'
+      : undefined,
+    bookedAt: isBooked ? (row.booked_at ?? undefined) : undefined,
+    createdAt: row.created_at,
+  };
+}
+
+function normalizeOptionalUrl(raw?: string | null): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  const candidate =
+    trimmed.startsWith('http://') || trimmed.startsWith('https://')
+      ? trimmed
+      : `https://${trimmed}`;
+  return sanitizeHttpUrl(candidate);
+}
+
+export async function fetchWishlistsData(
+  client: SupabaseClient,
+  userId: string
+): Promise<{ wishlists: Wishlist[]; wishlistItems: WishlistItem[] }> {
+  const safeUserId = assertUuid(userId, 'userId');
+
+  const { data: wlRows, error: wlErr } = await client
+    .from('wishlists')
+    .select('*')
+    .eq('user_id', safeUserId)
+    .order('created_at', { ascending: false });
+
+  if (wlErr) throw wlErr;
+
+  const wishlists = ((wlRows ?? []) as DbWishlistRow[]).map(mapWishlistRow);
+  if (wishlists.length === 0) {
+    return { wishlists: [], wishlistItems: [] };
+  }
+
+  const wishlistIds = wishlists.map((w) => w.id);
+  const { data: itemRows, error: itemErr } = await client
+    .from('wishlist_items')
+    .select('*')
+    .in('wishlist_id', wishlistIds)
+    .order('created_at', { ascending: false });
+
+  if (itemErr) throw itemErr;
+
+  const wishlistItems = ((itemRows ?? []) as DbWishlistItemRow[]).map(
+    mapWishlistItemRow
+  );
+
+  return { wishlists, wishlistItems };
+}
+
+export async function createWishlistInDb(
+  client: SupabaseClient,
+  userId: string,
+  data: {
+    title: string;
+    description?: string;
+    visibilityMode?: WishlistVisibilityMode;
+  }
+): Promise<Wishlist> {
+  const safeUserId = assertUuid(userId, 'userId');
+  const title = data.title.trim().slice(0, 120);
+  if (!title) throw new Error('Введите название вишлиста');
+
+  const description = data.description?.trim().slice(0, 500) || null;
+  const visibilityMode =
+    data.visibilityMode && VALID_VISIBILITY_MODES.has(data.visibilityMode)
+      ? data.visibilityMode
+      : 'surprise';
+
+  const { data: row, error } = await client
+    .from('wishlists')
+    .insert({
+      user_id: safeUserId,
+      title,
+      description,
+      visibility_mode: visibilityMode,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return mapWishlistRow(row as DbWishlistRow);
+}
+
+export async function updateWishlistInDb(
+  client: SupabaseClient,
+  wishlistId: string,
+  userId: string,
+  patch: Partial<{
+    title: string;
+    description: string | null;
+    visibilityMode: WishlistVisibilityMode;
+  }>
+): Promise<Wishlist> {
+  const safeWishlistId = assertUuid(wishlistId, 'wishlistId');
+  const safeUserId = assertUuid(userId, 'userId');
+
+  const dbPatch: Record<string, unknown> = {};
+  if (patch.title !== undefined) {
+    const clean = patch.title.trim().slice(0, 120);
+    if (!clean) throw new Error('Введите название вишлиста');
+    dbPatch.title = clean;
+  }
+  if (patch.description !== undefined) {
+    dbPatch.description = patch.description?.trim().slice(0, 500) || null;
+  }
+  if (
+    patch.visibilityMode !== undefined &&
+    VALID_VISIBILITY_MODES.has(patch.visibilityMode)
+  ) {
+    dbPatch.visibility_mode = patch.visibilityMode;
+  }
+
+  const { data: row, error } = await client
+    .from('wishlists')
+    .update(dbPatch)
+    .eq('id', safeWishlistId)
+    .eq('user_id', safeUserId)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return mapWishlistRow(row as DbWishlistRow);
+}
+
+export async function deleteWishlistInDb(
+  client: SupabaseClient,
+  wishlistId: string,
+  userId: string
+): Promise<void> {
+  const safeWishlistId = assertUuid(wishlistId, 'wishlistId');
+  const safeUserId = assertUuid(userId, 'userId');
+
+  const { error } = await client
+    .from('wishlists')
+    .delete()
+    .eq('id', safeWishlistId)
+    .eq('user_id', safeUserId);
+
+  if (error) throw error;
+}
+
+export async function createWishlistItemInDb(
+  client: SupabaseClient,
+  wishlistId: string,
+  data: {
+    title: string;
+    priority: WishlistPriority;
+    url?: string;
+    price?: string;
+    comment?: string;
+  }
+): Promise<WishlistItem> {
+  const safeWishlistId = assertUuid(wishlistId, 'wishlistId');
+  const title = data.title.trim().slice(0, 200);
+  if (!title) throw new Error('Введите название желания');
+
+  const priority = VALID_WISHLIST_PRIORITIES.has(data.priority)
+    ? data.priority
+    : 'want';
+  const safeUrl = normalizeOptionalUrl(data.url);
+  if ((data.url ?? '').trim() && !safeUrl) {
+    throw new Error('Укажите корректную ссылку (http:// или https://)');
+  }
+
+  const { data: row, error } = await client
+    .from('wishlist_items')
+    .insert({
+      wishlist_id: safeWishlistId,
+      title,
+      priority,
+      url: safeUrl,
+      price: data.price?.trim().slice(0, 60) || null,
+      comment: data.comment?.trim().slice(0, 500) || null,
+      is_received: false,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return mapWishlistItemRow(row as DbWishlistItemRow);
+}
+
+export async function updateWishlistItemInDb(
+  client: SupabaseClient,
+  itemId: string,
+  patch: Partial<{
+    title: string;
+    priority: WishlistPriority;
+    url: string | null;
+    price: string | null;
+    comment: string | null;
+    isReceived: boolean;
+  }>
+): Promise<WishlistItem> {
+  const safeItemId = assertUuid(itemId, 'itemId');
+  const dbPatch: Record<string, unknown> = {};
+
+  if (patch.title !== undefined) {
+    const clean = patch.title.trim().slice(0, 200);
+    if (!clean) throw new Error('Введите название желания');
+    dbPatch.title = clean;
+  }
+  if (
+    patch.priority !== undefined &&
+    VALID_WISHLIST_PRIORITIES.has(patch.priority)
+  ) {
+    dbPatch.priority = patch.priority;
+  }
+  if (patch.url !== undefined) {
+    const raw = (patch.url ?? '').trim();
+    if (!raw) {
+      dbPatch.url = null;
+    } else {
+      const safeUrl = normalizeOptionalUrl(raw);
+      if (!safeUrl) {
+        throw new Error('Укажите корректную ссылку (http:// или https://)');
+      }
+      dbPatch.url = safeUrl;
+    }
+  }
+  if (patch.price !== undefined) {
+    dbPatch.price = patch.price?.trim().slice(0, 60) || null;
+  }
+  if (patch.comment !== undefined) {
+    dbPatch.comment = patch.comment?.trim().slice(0, 500) || null;
+  }
+  if (patch.isReceived !== undefined) {
+    dbPatch.is_received = Boolean(patch.isReceived);
+  }
+
+  const { data: row, error } = await client
+    .from('wishlist_items')
+    .update(dbPatch)
+    .eq('id', safeItemId)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return mapWishlistItemRow(row as DbWishlistItemRow);
+}
+
+export async function deleteWishlistItemInDb(
+  client: SupabaseClient,
+  itemId: string
+): Promise<void> {
+  const safeItemId = assertUuid(itemId, 'itemId');
+  const { error } = await client
+    .from('wishlist_items')
+    .delete()
+    .eq('id', safeItemId);
+
+  if (error) throw error;
+}
+
+// --- Guest helpers & Worker API calls (no auth session required) ---
+
+export class GuestWishlistApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function getSavedGuestToken(): string | null {
+  try {
+    const raw = localStorage.getItem(GUEST_TOKEN_KEY)?.trim() ?? '';
+    return SAFE_TOKEN_REGEX.test(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getOrCreateGuestToken(): string {
+  const existing = getSavedGuestToken();
+  if (existing) return existing;
+
+  const generated =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '')
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
+
+  try {
+    localStorage.setItem(GUEST_TOKEN_KEY, generated);
+  } catch {
+    // Ignore storage quota errors
+  }
+  return generated;
+}
+
+export function getSavedGuestName(): string {
+  try {
+    return localStorage.getItem(GUEST_NAME_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveGuestName(name: string): string {
+  const clean = name.trim().slice(0, 80);
+  try {
+    if (clean) {
+      localStorage.setItem(GUEST_NAME_KEY, clean);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return clean;
+}
+
+export async function fetchGuestWishlist(
+  shareToken: string,
+  guestToken?: string | null
+): Promise<{ wishlist: GuestWishlist; items: GuestWishlistItem[] }> {
+  const headers: Record<string, string> = {};
+  if (guestToken && SAFE_TOKEN_REGEX.test(guestToken)) {
+    headers['X-Guest-Token'] = guestToken;
+  }
+
+  const res = await fetch(
+    `/api/wishlist/${encodeURIComponent(shareToken)}?t=${Date.now()}`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+      headers,
+    }
+  );
+
+  const data = (await res.json().catch(() => null)) as {
+    wishlist?: GuestWishlist;
+    items?: GuestWishlistItem[];
+    error?: string;
+  } | null;
+
+  if (!res.ok || !data?.wishlist) {
+    throw new GuestWishlistApiError(
+      data?.error || 'Не удалось загрузить вишлист',
+      res.status
+    );
+  }
+
+  return {
+    wishlist: data.wishlist,
+    items: Array.isArray(data.items) ? data.items : [],
+  };
+}
+
+export async function bookGuestWishlistItem(
+  shareToken: string,
+  params: { itemId: string; guestName: string; guestToken: string }
+): Promise<{
+  id: string;
+  isBooked: boolean;
+  bookedByName?: string;
+  isBookedByMe: boolean;
+  bookedAt?: string;
+}> {
+  const res = await fetch(
+    `/api/wishlist/${encodeURIComponent(shareToken)}/book`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    }
+  );
+
+  const data = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    item?: {
+      id: string;
+      isBooked: boolean;
+      bookedByName?: string;
+      isBookedByMe: boolean;
+      bookedAt?: string;
+    };
+    error?: string;
+  } | null;
+
+  if (!res.ok || !data?.item) {
+    throw new GuestWishlistApiError(
+      data?.error || 'Не удалось забронировать подарок',
+      res.status
+    );
+  }
+
+  return data.item;
+}
+
+export async function unbookGuestWishlistItem(
+  shareToken: string,
+  params: { itemId: string; guestToken: string }
+): Promise<{
+  id: string;
+  isBooked: boolean;
+  bookedByName?: string | null;
+  isBookedByMe: boolean;
+  bookedAt?: string | null;
+}> {
+  const res = await fetch(
+    `/api/wishlist/${encodeURIComponent(shareToken)}/unbook`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    }
+  );
+
+  const data = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    item?: {
+      id: string;
+      isBooked: boolean;
+      bookedByName?: string | null;
+      isBookedByMe: boolean;
+      bookedAt?: string | null;
+    };
+    error?: string;
+  } | null;
+
+  if (!res.ok || !data?.item) {
+    throw new GuestWishlistApiError(
+      data?.error || 'Не удалось снять бронь',
+      res.status
+    );
+  }
+
+  return data.item;
+}

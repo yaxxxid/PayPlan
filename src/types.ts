@@ -90,3 +90,53 @@ export interface NotificationSettings {
   timezone: string;
   listIds: string[];
 }
+
+export type WishlistVisibilityMode = 'surprise' | 'status_only' | 'full';
+
+export type WishlistPriority = 'really_want' | 'want' | 'nice_to_have';
+
+export interface Wishlist {
+  id: string;
+  userId: string;
+  title: string;
+  description?: string;
+  shareToken: string;
+  visibilityMode: WishlistVisibilityMode;
+  createdAt: string;
+}
+
+export interface WishlistItem {
+  id: string;
+  wishlistId: string;
+  title: string;
+  url?: string;
+  price?: string;
+  comment?: string;
+  priority: WishlistPriority;
+  isReceived: boolean;
+  isBooked: boolean;
+  bookedByName?: string;
+  bookedAt?: string;
+  createdAt: string;
+}
+
+export interface GuestWishlist {
+  id: string;
+  title: string;
+  description?: string;
+}
+
+export interface GuestWishlistItem {
+  id: string;
+  title: string;
+  url?: string;
+  price?: string;
+  comment?: string;
+  priority: WishlistPriority;
+  isReceived: boolean;
+  isBooked: boolean;
+  bookedByName?: string;
+  isBookedByMe: boolean;
+  bookedAt?: string;
+  createdAt: string;
+}
