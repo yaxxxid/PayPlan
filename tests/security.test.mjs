@@ -81,6 +81,7 @@ describe('Static SQL Injection & RLS Hardening Audit', () => {
       'supabase_schema.sql',
       'supabase_stage4.sql',
       'supabase_notifications.sql',
+      'supabase_push.sql',
     ];
 
     for (const fileName of sqlFiles) {
@@ -552,5 +553,99 @@ describe('Worker /api/wishlist/* Guest Access, Privacy, Priority Sort & Booking 
       );
       assert.equal(resUnbookForeign.status, 403);
     });
+  });
+});
+
+describe('Digest Time Parsing & Push Token Refresh Regressions', () => {
+  test('normalizeDigestTime handles HH:MM, HH:MM:SS, and single-digit hours without resetting to 18:00', () => {
+    assert.equal(apiMod.normalizeDigestTime('19:45:00'), '19:45');
+    assert.equal(apiMod.normalizeDigestTime('19:45:00.123'), '19:45');
+    assert.equal(apiMod.normalizeDigestTime('9:05:00'), '09:05');
+    assert.equal(apiMod.normalizeDigestTime('07:30'), '07:30');
+    assert.equal(apiMod.normalizeDigestTime('invalid'), '18:00');
+    assert.equal(apiMod.normalizeDigestTime(null), '18:00');
+  });
+
+  test('fetchNotificationSettings preserves saved Postgres time value like 19:45:00', async () => {
+    const mockClient = {
+      from(table) {
+        assert.equal(table, 'notification_settings');
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  maybeSingle: async () => ({
+                    data: {
+                      digest_enabled: true,
+                      digest_days: [1, 2, 3, 4, 5],
+                      digest_time: '19:45:00',
+                      timezone: 'Asia/Krasnoyarsk',
+                      list_ids: [VALID_UUID_1],
+                    },
+                    error: null,
+                  }),
+                };
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const settings = await apiMod.fetchNotificationSettings(
+      mockClient,
+      VALID_UUID_2
+    );
+    assert.equal(settings.digestEnabled, true);
+    assert.equal(settings.digestTime, '19:45');
+    assert.deepEqual(settings.listIds, [VALID_UUID_1]);
+  });
+
+  test('sendPushNotification refreshes session and retries once on 401', async () => {
+    const originalFetch = globalThis.fetch;
+    const seenAuthHeaders = [];
+    let attempt = 0;
+
+    globalThis.fetch = async (_url, init) => {
+      attempt += 1;
+      seenAuthHeaders.push(init.headers.Authorization);
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401,
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, sent: 1 }), {
+        status: 200,
+      });
+    };
+
+    try {
+      const mockClient = {
+        auth: {
+          getSession: async () => ({
+            data: { session: { access_token: 'stale-jwt' } },
+          }),
+          refreshSession: async () => ({
+            data: { session: { access_token: 'fresh-jwt' } },
+          }),
+        },
+      };
+
+      const res = await apiMod.sendPushNotification({
+        userIds: [VALID_UUID_1],
+        title: 'Незабудь',
+        body: 'Тест',
+        client: mockClient,
+      });
+
+      assert.equal(res.ok, true);
+      assert.deepEqual(seenAuthHeaders, [
+        'Bearer stale-jwt',
+        'Bearer fresh-jwt',
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

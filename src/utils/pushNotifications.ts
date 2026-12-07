@@ -151,13 +151,30 @@ export async function subscribeToPush(
   }
 
   const { endpoint, p256dh, auth } = extractSubscriptionKeys(subscription);
+  await savePushSubscriptionToDb(client, userId, { endpoint, p256dh, auth });
 
+  return subscription;
+}
+
+async function savePushSubscriptionToDb(
+  client: SupabaseClient,
+  userId: string,
+  keys: { endpoint: string; p256dh: string; auth: string }
+): Promise<void> {
+  const { error: rpcErr } = await client.rpc('save_push_subscription', {
+    p_endpoint: keys.endpoint,
+    p_p256dh: keys.p256dh,
+    p_auth: keys.auth,
+  });
+  if (!rpcErr) return;
+
+  // Fallback for direct upsert if save_push_subscription RPC is not installed yet
   const { error } = await client.from('push_subscriptions').upsert(
     {
       user_id: userId,
-      endpoint,
-      p256dh,
-      auth,
+      endpoint: keys.endpoint,
+      p256dh: keys.p256dh,
+      auth: keys.auth,
     },
     { onConflict: 'endpoint' }
   );
@@ -165,8 +182,28 @@ export async function subscribeToPush(
   if (error) {
     throw error;
   }
+}
 
-  return subscription;
+export async function syncExistingPushSubscription(
+  client: SupabaseClient,
+  userId: string
+): Promise<void> {
+  if (!isPushSupported() || Notification.permission !== 'granted') return;
+
+  try {
+    const registration =
+      (await navigator.serviceWorker.getRegistration('/')) ??
+      (await navigator.serviceWorker.getRegistration());
+    if (!registration) return;
+
+    const subscription = await registration.pushManager.getSubscription();
+    if (!subscription) return;
+
+    const keys = extractSubscriptionKeys(subscription);
+    await savePushSubscriptionToDb(client, userId, keys);
+  } catch (err) {
+    console.warn('[PayPlan Push] syncExistingPushSubscription skipped:', err);
+  }
 }
 
 export async function unsubscribeFromPush(

@@ -38,4 +38,45 @@ create policy "push_subscriptions_delete_own"
 
 grant select, insert, update, delete on public.push_subscriptions to authenticated;
 
+create or replace function public.save_push_subscription(
+  p_endpoint text,
+  p_p256dh text,
+  p_auth text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid;
+begin
+  v_user_id := auth.uid();
+  if v_user_id is null then
+    raise exception 'Authentication required';
+  end if;
+
+  if pg_catalog.btrim(coalesce(p_endpoint, '')) = ''
+     or pg_catalog.btrim(coalesce(p_p256dh, '')) = ''
+     or pg_catalog.btrim(coalesce(p_auth, '')) = '' then
+    raise exception 'Invalid push subscription payload';
+  end if;
+
+  insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
+  values (
+    v_user_id,
+    pg_catalog.btrim(p_endpoint),
+    pg_catalog.btrim(p_p256dh),
+    pg_catalog.btrim(p_auth)
+  )
+  on conflict (endpoint) do update
+  set user_id = v_user_id,
+      p256dh = excluded.p256dh,
+      auth = excluded.auth;
+end;
+$$;
+
+revoke all on function public.save_push_subscription(text, text, text) from public, anon;
+grant execute on function public.save_push_subscription(text, text, text) to authenticated;
+
 notify pgrst, 'reload schema';

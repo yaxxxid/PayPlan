@@ -22,6 +22,7 @@ import {
   deleteItemInDb,
   deleteListInDb,
   enqueueItemNotificationInDb,
+  fetchListDetailsInDb,
   fetchWorkspaceData,
   mapItemRow,
   mapListRow,
@@ -51,6 +52,7 @@ import { extractDisplayName, extractUserLogin } from './utils/auth';
 import {
   getCurrentPushStatus,
   subscribeToPush,
+  syncExistingPushSubscription,
   unsubscribeFromPush,
   type PushToggleStatus,
 } from './utils/pushNotifications';
@@ -194,6 +196,11 @@ export function App() {
   const [pushBusy, setPushBusy] = useState(false);
   const [inStoreBusy, setInStoreBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [realtimeRetryTick, setRealtimeRetryTick] = useState(0);
+  const sessionRef = useRef<Session | null>(null);
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
   const {
     hasUpdate: hasAppUpdate,
     updating: appUpdating,
@@ -245,15 +252,21 @@ export function App() {
 
   // Sync Web Push permission & subscription state
   useEffect(() => {
-    if (!session?.user?.id) {
+    if (publicWishlistToken || !session?.user?.id || !supabase) {
       setPushStatus('disabled');
       return;
     }
 
+    const client = supabase;
+    const currentUserId = session.user.id;
     let active = true;
     const refreshPush = () => {
       getCurrentPushStatus().then((status) => {
-        if (active) setPushStatus(status);
+        if (!active) return;
+        setPushStatus(status);
+        if (status === 'enabled') {
+          void syncExistingPushSubscription(client, currentUserId);
+        }
       });
     };
 
@@ -266,7 +279,13 @@ export function App() {
       window.removeEventListener('focus', refreshPush);
       document.removeEventListener('visibilitychange', refreshPush);
     };
-  }, [session?.user?.id]);
+  }, [session?.user?.id, publicWishlistToken]);
+
+  // Keep Supabase Realtime WebSocket authenticated with latest user JWT
+  useEffect(() => {
+    if (publicWishlistToken || !supabase || !session?.access_token) return;
+    void supabase.realtime.setAuth(session.access_token);
+  }, [session?.access_token, publicWishlistToken]);
 
   const handleTogglePush = useCallback(async () => {
     if (!supabase || !session?.user?.id || pushBusy) return;
@@ -357,6 +376,13 @@ export function App() {
           url: '/',
           tag: `in-store-${selectedListId}`,
           accessToken: session.access_token,
+          client: supabase,
+        }).then((pushRes) => {
+          if (!pushRes.ok) {
+            showToast(
+              `Режим включён, но push не отправлен: ${pushRes.error ?? 'ошибка сервера'}`
+            );
+          }
         });
         showToast('Режим «Я в магазине» включён на 1 час', 'success');
       } else {
@@ -532,7 +558,48 @@ export function App() {
         .catch(() => {});
     }
 
-    const channelId = `payplan-realtime-${userId}-${Date.now()}-${Math.random()
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user?.id, showToast, publicWishlistToken]);
+
+  // Dedicated Realtime subscription for shopping lists, items & list members
+  useEffect(() => {
+    const client = supabase;
+    const userId = session?.user?.id;
+    if (publicWishlistToken || !client || !userId) return;
+
+    let cancelled = false;
+    let retryTimer: number | null = null;
+
+    if (sessionRef.current?.access_token) {
+      void client.realtime.setAuth(sessionRef.current.access_token);
+    }
+
+    const syncWorkspace = () => {
+      fetchWorkspaceData(client, userId)
+        .then((data) => {
+          if (cancelled) return;
+          setLists(data.lists);
+          setItems(data.items);
+          setRolesByListId(data.rolesByListId);
+          setMemberCountsByListId(data.memberCountsByListId);
+          setMembersByListId(data.membersByListId);
+        })
+        .catch(() => {});
+    };
+
+    const scheduleReconnect = () => {
+      if (cancelled || retryTimer !== null) return;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (!cancelled) {
+          setRealtimeRetryTick((t) => t + 1);
+        }
+      }, 3000);
+    };
+
+    const channelId = `payplan-shopping-${userId}-${realtimeRetryTick}-${Math.random()
       .toString(36)
       .slice(2, 7)}`;
 
@@ -615,16 +682,7 @@ export function App() {
             ) {
               const role = added.role;
               setRolesByListId((prev) => ({ ...prev, [listId]: role }));
-              fetchWorkspaceData(client, userId)
-                .then((data) => {
-                  if (cancelled) return;
-                  setLists(data.lists);
-                  setItems(data.items);
-                  setRolesByListId(data.rolesByListId);
-                  setMemberCountsByListId(data.memberCountsByListId);
-                  setMembersByListId(data.membersByListId);
-                })
-                .catch(() => {});
+              syncWorkspace();
             } else {
               setMemberCountsByListId((prev) => ({
                 ...prev,
@@ -745,7 +803,6 @@ export function App() {
             const listId = removed.list_id;
 
             if (!removed.user_id || removed.user_id === userId) {
-              // Refresh if user_id wasn't present, or remove immediately if it was this user
               if (removed.user_id === userId) {
                 setLists((prev) => prev.filter((l) => l.id !== listId));
                 setItems((prev) => prev.filter((i) => i.listId !== listId));
@@ -770,16 +827,7 @@ export function App() {
                   showToast('Доступ к плану закрыт владельцем');
                 }
               } else {
-                fetchWorkspaceData(client, userId)
-                  .then((data) => {
-                    if (cancelled) return;
-                    setLists(data.lists);
-                    setItems(data.items);
-                    setRolesByListId(data.rolesByListId);
-                    setMemberCountsByListId(data.memberCountsByListId);
-                    setMembersByListId(data.membersByListId);
-                  })
-                  .catch(() => {});
+                syncWorkspace();
               }
             } else {
               setMemberCountsByListId((prev) => ({
@@ -797,6 +845,136 @@ export function App() {
           }
         }
       )
+      .subscribe((status, err) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.error('[PayPlan Realtime] workspace channel issue:', status, err);
+          scheduleReconnect();
+        }
+      });
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible') {
+        if (sessionRef.current?.access_token) {
+          void client.realtime.setAuth(sessionRef.current.access_token);
+        }
+        syncWorkspace();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('online', handleResumeSync);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('online', handleResumeSync);
+      void client.removeChannel(channel);
+    };
+  }, [session?.user?.id, showToast, publicWishlistToken, realtimeRetryTick]);
+
+  // Dedicated per-list Realtime subscription & sync when opening a plan
+  useEffect(() => {
+    const client = supabase;
+    const userId = session?.user?.id;
+    const activeListId = selectedListId;
+    if (publicWishlistToken || !client || !userId || !activeListId) return;
+
+    let cancelled = false;
+
+    if (sessionRef.current?.access_token) {
+      void client.realtime.setAuth(sessionRef.current.access_token);
+    }
+
+    const refreshActiveList = () => {
+      fetchListDetailsInDb(client, activeListId)
+        .then(({ items: freshItems, members }) => {
+          if (cancelled) return;
+          setItems((prev) => [
+            ...freshItems,
+            ...prev.filter((i) => i.listId !== activeListId),
+          ]);
+          setMembersByListId((prev) => ({ ...prev, [activeListId]: members }));
+          setMemberCountsByListId((prev) => ({
+            ...prev,
+            [activeListId]: members.length,
+          }));
+        })
+        .catch(() => {});
+    };
+
+    refreshActiveList();
+
+    const listChannelId = `payplan-list-${activeListId}-${realtimeRetryTick}-${Math.random()
+      .toString(36)
+      .slice(2, 7)}`;
+
+    const listChannel = client
+      .channel(listChannelId)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'items',
+          filter: `list_id=eq.${activeListId}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const added = mapItemRow(payload.new as DbItemRow);
+            setItems((prev) =>
+              prev.some((i) => i.id === added.id)
+                ? prev.map((i) => (i.id === added.id ? added : i))
+                : [added, ...prev]
+            );
+          } else if (payload.eventType === 'UPDATE') {
+            const updated = mapItemRow(payload.new as DbItemRow);
+            setItems((prev) =>
+              prev.some((i) => i.id === updated.id)
+                ? prev.map((i) => (i.id === updated.id ? updated : i))
+                : [updated, ...prev]
+            );
+          } else if (payload.eventType === 'DELETE') {
+            const deletedId = (payload.old as { id?: string })?.id;
+            if (!deletedId) return;
+            setItems((prev) => prev.filter((i) => i.id !== deletedId));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'list_members',
+          filter: `list_id=eq.${activeListId}`,
+        },
+        () => {
+          refreshActiveList();
+        }
+      )
+      .subscribe((status, err) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.error('[PayPlan Realtime] list channel issue:', status, err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      void client.removeChannel(listChannel);
+    };
+  }, [session?.user?.id, selectedListId, publicWishlistToken, realtimeRetryTick]);
+
+  // Isolated Realtime channel for Wishlists
+  useEffect(() => {
+    const client = supabase;
+    const userId = session?.user?.id;
+    if (publicWishlistToken || !client || !userId) return;
+
+    const wishlistChannel = client
+      .channel(`payplan-wishlists-${userId}-${Math.random().toString(36).slice(2, 7)}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'wishlists' },
@@ -855,17 +1033,12 @@ export function App() {
           }
         }
       )
-      .subscribe((status, err) => {
-        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          console.error('[PayPlan Realtime] subscription issue:', status, err);
-        }
-      });
+      .subscribe();
 
     return () => {
-      cancelled = true;
-      client.removeChannel(channel);
+      void client.removeChannel(wishlistChannel);
     };
-  }, [session?.user?.id, showToast, publicWishlistToken]);
+  }, [session?.user?.id, publicWishlistToken]);
 
   const selectedPlan =
     selectedListId !== null
@@ -1202,6 +1375,13 @@ export function App() {
             url: '/',
             tag: `urgent-${selectedListId}`,
             accessToken: session.access_token,
+            client: supabase,
+          }).then((pushRes) => {
+            if (!pushRes.ok) {
+              showToast(
+                `Покупка добавлена, но push не отправлен: ${pushRes.error ?? 'ошибка'}`
+              );
+            }
           });
         } else if (inStoreOtherIds.length > 0) {
           void sendPushNotification({
@@ -1211,6 +1391,7 @@ export function App() {
             url: '/',
             tag: `in-store-add-${selectedListId}`,
             accessToken: session.access_token,
+            client: supabase,
           });
         } else if (data.priority === 'today') {
           enqueueItemNotificationInDb(
@@ -1219,7 +1400,7 @@ export function App() {
             currentUserId,
             data.title
           ).catch((queueErr) => {
-            console.warn('[PayPlan] enqueue notification skipped:', queueErr);
+            console.warn('[PayPlan] enqueue notification failed:', queueErr);
           });
         }
       }

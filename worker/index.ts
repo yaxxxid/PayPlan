@@ -436,13 +436,20 @@ async function processNotificationQueue(
         ? `Добавлено ${count} ${word}: ${previewList}${suffix}`
         : `Добавлено ${count} ${word}`;
 
-      await sendWebPushToUsers(supabase, vapid, {
-        userIds: [recipientId],
-        title: listTitle,
-        body,
-        url: '/',
-        tag: `queue-${listId}`,
-      });
+      try {
+        await sendWebPushToUsers(supabase, vapid, {
+          userIds: [recipientId],
+          title: listTitle,
+          body,
+          url: '/',
+          tag: `queue-${listId}`,
+        });
+      } catch (pushErr) {
+        console.error(
+          `[PayPlan Cron] Queue push failed for recipient ${recipientId}:`,
+          pushErr
+        );
+      }
     }
   }
 
@@ -474,7 +481,7 @@ function getZonedNow(
   try {
     const formatter = new Intl.DateTimeFormat('en-US', {
       timeZone,
-      hour12: false,
+      hourCycle: 'h23',
       weekday: 'short',
       year: 'numeric',
       month: '2-digit',
@@ -515,6 +522,11 @@ function normalizeTimeHHMM(raw: string | null): string | null {
   const match = raw.trim().match(/^(\d{1,2}):(\d{2})/);
   if (!match) return null;
   return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
+function toMinutesOfDay(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
 }
 
 function matchesDigestDay(
@@ -566,7 +578,9 @@ async function processEveningDigests(
     if (setting.last_digest_date === zoned.date) continue;
 
     const targetTime = normalizeTimeHHMM(setting.digest_time);
-    if (!targetTime || targetTime !== zoned.hhmm) continue;
+    if (!targetTime) continue;
+    const diffMinutes = toMinutesOfDay(zoned.hhmm) - toMinutesOfDay(targetTime);
+    if (diffMinutes < 0 || diffMinutes > 4) continue;
 
     if (!matchesDigestDay(setting.digest_days, zoned.dayOfWeek)) continue;
 
@@ -578,7 +592,10 @@ async function processEveningDigests(
         .select('list_id')
         .eq('user_id', setting.user_id);
 
-      if (ulErr) continue;
+      if (ulErr) {
+        console.error('[PayPlan Cron] digest list_members query error:', ulErr);
+        continue;
+      }
       targetListIds = ((userLists ?? []) as { list_id: string }[]).map(
         (r) => r.list_id
       );
@@ -592,7 +609,10 @@ async function processEveningDigests(
       .select('user_id, in_store_until')
       .in('list_id', targetListIds);
 
-    if (lmErr) continue;
+    if (lmErr) {
+      console.error('[PayPlan Cron] digest in-store check error:', lmErr);
+      continue;
+    }
 
     const members = (listMembersRows ?? []) as {
       user_id: string;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
   AlertCircle,
@@ -13,6 +13,7 @@ import {
 import {
   fetchNotificationSettings,
   getBrowserTimezone,
+  normalizeDigestTime,
   saveNotificationSettings,
 } from '../lib/payplanApi';
 import { supabase } from '../lib/supabase';
@@ -69,6 +70,8 @@ export function ProfileSheet({
 
   const [digestLoading, setDigestLoading] = useState(false);
   const [digestSaving, setDigestSaving] = useState(false);
+  const digestSaveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const digestSaveCountRef = useRef(0);
   const [digestSettings, setDigestSettings] = useState<NotificationSettings>({
     digestEnabled: false,
     digestDays: [1, 2, 3, 4, 5, 6, 0],
@@ -95,10 +98,18 @@ export function ProfileSheet({
     setDigestLoading(true);
     fetchNotificationSettings(supabase, user.id)
       .then((loaded) => {
-        if (!cancelled) setDigestSettings(loaded);
+        if (!cancelled) {
+          setDigestSettings({
+            ...loaded,
+            digestTime: normalizeDigestTime(loaded.digestTime),
+          });
+        }
       })
       .catch((err) => {
         console.warn('[PayPlan] fetchNotificationSettings:', err);
+        if (!cancelled) {
+          onNotify('Не удалось загрузить настройки «По пути домой»');
+        }
       })
       .finally(() => {
         if (!cancelled) setDigestLoading(false);
@@ -107,20 +118,43 @@ export function ProfileSheet({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, user.id]);
+  }, [isOpen, user.id, onNotify]);
 
-  const persistDigestSettings = async (nextSettings: NotificationSettings) => {
-    setDigestSettings(nextSettings);
-    if (!supabase) return;
+  const persistDigestSettings = (nextSettings: NotificationSettings) => {
+    const normalized: NotificationSettings = {
+      ...nextSettings,
+      digestTime: normalizeDigestTime(nextSettings.digestTime),
+    };
+    setDigestSettings(normalized);
+
+    const client = supabase;
+    if (!client) return;
+
+    digestSaveCountRef.current += 1;
     setDigestSaving(true);
-    try {
-      await saveNotificationSettings(supabase, user.id, nextSettings);
-    } catch (err) {
-      console.error('[PayPlan] saveNotificationSettings error:', err);
-      onNotify('Не удалось сохранить настройки «По пути домой»');
-    } finally {
-      setDigestSaving(false);
-    }
+
+    digestSaveChainRef.current = digestSaveChainRef.current
+      .then(async () => {
+        await saveNotificationSettings(client, user.id, normalized);
+      })
+      .catch((err) => {
+        console.error('[PayPlan] saveNotificationSettings error:', err);
+        const msg =
+          err && typeof err === 'object' && 'message' in err
+            ? String((err as { message: unknown }).message)
+            : '';
+        onNotify(
+          msg
+            ? `Не удалось сохранить «По пути домой»: ${msg}`
+            : 'Не удалось сохранить настройки «По пути домой»'
+        );
+      })
+      .finally(() => {
+        digestSaveCountRef.current = Math.max(0, digestSaveCountRef.current - 1);
+        if (digestSaveCountRef.current === 0) {
+          setDigestSaving(false);
+        }
+      });
   };
 
   const handleToggleDigestDay = (dayId: number) => {
@@ -515,12 +549,14 @@ export function ProfileSheet({
                     id="digest-time"
                     type="time"
                     value={digestSettings.digestTime}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextValue = e.target.value.trim();
+                      if (!nextValue) return;
                       persistDigestSettings({
                         ...digestSettings,
-                        digestTime: e.target.value || '18:00',
-                      })
-                    }
+                        digestTime: nextValue,
+                      });
+                    }}
                     className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums"
                   />
                 </div>

@@ -66,7 +66,14 @@ const VALID_STATUSES = new Set<LargeStatus>(['research', 'saving', 'ready']);
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INVITE_TOKEN_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
-const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const TIME_PREFIX_REGEX = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?$/;
+
+export function normalizeDigestTime(raw?: string | null): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  const match = trimmed.match(TIME_PREFIX_REGEX);
+  if (!match) return '18:00';
+  return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
 
 export function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_REGEX.test(value.trim());
@@ -666,6 +673,65 @@ export async function setInStoreModeInDb(
   return until;
 }
 
+export async function fetchListDetailsInDb(
+  client: SupabaseClient,
+  listId: string
+): Promise<{
+  items: ShoppingItem[];
+  members: ListMemberState[];
+}> {
+  const safeListId = assertUuid(listId, 'listId');
+  const [itemsRes, initialMembersRes] = await Promise.all([
+    client
+      .from('items')
+      .select('*')
+      .eq('list_id', safeListId)
+      .order('created_at', { ascending: false }),
+    client
+      .from('list_members')
+      .select('list_id, user_id, role, in_store_until')
+      .eq('list_id', safeListId),
+  ]);
+
+  if (itemsRes.error) throw itemsRes.error;
+
+  let membersData = initialMembersRes.data as
+    | {
+        list_id: string;
+        user_id: string;
+        role: string;
+        in_store_until?: string | null;
+      }[]
+    | null;
+
+  if (initialMembersRes.error) {
+    const fallbackRes = await client
+      .from('list_members')
+      .select('list_id, user_id, role')
+      .eq('list_id', safeListId);
+    if (fallbackRes.error) throw fallbackRes.error;
+    membersData = fallbackRes.data as {
+      list_id: string;
+      user_id: string;
+      role: string;
+    }[];
+  }
+
+  const members: ListMemberState[] = (membersData ?? []).map((row) => ({
+    userId: row.user_id,
+    role:
+      row.role === 'owner' || row.role === 'editor' || row.role === 'viewer'
+        ? row.role
+        : 'viewer',
+    inStoreUntil: row.in_store_until ?? null,
+  }));
+
+  return {
+    items: ((itemsRes.data ?? []) as DbItemRow[]).map(mapItemRow),
+    members,
+  };
+}
+
 export async function sendPushNotification(params: {
   userIds: string[];
   title: string;
@@ -673,37 +739,70 @@ export async function sendPushNotification(params: {
   url?: string;
   tag?: string;
   accessToken?: string;
-}): Promise<void> {
+  client?: SupabaseClient;
+}): Promise<{ ok: boolean; error?: string }> {
   const safeUserIds = Array.from(
     new Set(params.userIds.map((id) => id.trim()).filter((id) => isUuid(id)))
   );
-  if (safeUserIds.length === 0) return;
+  if (safeUserIds.length === 0) return { ok: true };
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (params.accessToken) {
-    headers.Authorization = `Bearer ${params.accessToken}`;
+  let token = params.accessToken?.trim() ?? '';
+  if (params.client) {
+    try {
+      const { data } = await params.client.auth.getSession();
+      if (data.session?.access_token) {
+        token = data.session.access_token;
+      }
+    } catch {
+      // Keep provided accessToken fallback
+    }
   }
 
-  try {
-    const res = await fetch('/api/push/send', {
+  const payloadBody = JSON.stringify({
+    userIds: safeUserIds,
+    title: params.title,
+    body: params.body,
+    url: params.url,
+    tag: params.tag,
+  });
+
+  const postWithToken = async (bearerToken: string) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (bearerToken) {
+      headers.Authorization = `Bearer ${bearerToken}`;
+    }
+    return fetch('/api/push/send', {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        userIds: safeUserIds,
-        title: params.title,
-        body: params.body,
-        url: params.url,
-        tag: params.tag,
-      }),
+      body: payloadBody,
     });
+  };
+
+  try {
+    let res = await postWithToken(token);
+
+    if (res.status === 401 && params.client) {
+      const { data: refreshed } = await params.client.auth.refreshSession();
+      if (refreshed.session?.access_token) {
+        res = await postWithToken(refreshed.session.access_token);
+      }
+    }
+
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       console.warn('[PayPlan Push] /api/push/send non-OK:', res.status, text);
+      return { ok: false, error: text || `HTTP ${res.status}` };
     }
+
+    return { ok: true };
   } catch (err) {
     console.warn('[PayPlan Push] /api/push/send request skipped:', err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
@@ -794,10 +893,7 @@ export async function fetchNotificationSettings(
             (d) => Number.isInteger(d) && d >= 0 && d <= 6
           )
         : [1, 2, 3, 4, 5, 6, 0],
-    digestTime:
-      row.digest_time && TIME_HHMM_REGEX.test(row.digest_time.trim())
-        ? row.digest_time.trim()
-        : '18:00',
+    digestTime: normalizeDigestTime(row.digest_time),
     timezone: browserTz,
     listIds: Array.isArray(row.list_ids)
       ? row.list_ids.filter((id) => isUuid(id))
@@ -819,9 +915,7 @@ export async function saveNotificationSettings(
       )
     )
   );
-  const safeTime = TIME_HHMM_REGEX.test((settings.digestTime ?? '').trim())
-    ? settings.digestTime.trim()
-    : '18:00';
+  const safeTime = normalizeDigestTime(settings.digestTime);
   const safeListIds = Array.from(
     new Set((settings.listIds ?? []).filter((id) => isUuid(id)))
   );
