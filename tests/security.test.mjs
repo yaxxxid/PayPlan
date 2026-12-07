@@ -24,6 +24,7 @@ let authMod;
 let apiMod;
 let workerMod;
 let wishlistUtilsMod;
+let wishlistApiMod;
 
 before(async () => {
   vite = await createServer({
@@ -36,6 +37,7 @@ before(async () => {
   apiMod = await vite.ssrLoadModule('/src/lib/payplanApi.ts');
   workerMod = await vite.ssrLoadModule('/worker/index.ts');
   wishlistUtilsMod = await vite.ssrLoadModule('/src/utils/wishlist.ts');
+  wishlistApiMod = await vite.ssrLoadModule('/src/lib/wishlistApi.ts');
 });
 
 after(async () => {
@@ -698,6 +700,189 @@ describe('Worker /api/wishlist/* Guest Access, Privacy, Priority Sort & Booking 
       assert.equal(data.items[0].url, 'https://ozon.ru/product/1');
       assert.equal(data.items[0].price, '5000');
     });
+  });
+
+  test('Authenticated wishlist view exposes user_id/isOwner/isSaved, binds bookings to user:<id>, and blocks guest spoofing of user: tokens', async () => {
+    const shareToken = 'abcd1234efgh5678';
+    const ownerId = VALID_UUID_3;
+    const callerId = VALID_UUID_1;
+    let bookPatchBody = null;
+
+    await withMockFetch(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/auth/v1/user')) {
+        return new Response(JSON.stringify({ id: callerId }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/auth/v1/admin/users/')) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: ownerId,
+              email: 'private@example.com',
+              user_metadata: { display_name: 'Мария' },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/wishlists')) {
+        return new Response(
+          JSON.stringify({
+            id: VALID_UUID_1,
+            user_id: ownerId,
+            title: 'Юбилей',
+            description: 'Подарки',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/saved_wishlists')) {
+        return new Response(JSON.stringify({ id: VALID_UUID_2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/rest/v1/wishlist_items')) {
+        const method = init?.method ?? input?.method ?? 'GET';
+        if (method === 'PATCH') {
+          const raw =
+            typeof init?.body === 'string'
+              ? init.body
+              : typeof input?.text === 'function'
+              ? await input.clone().text()
+              : '{}';
+          bookPatchBody = JSON.parse(raw);
+          return new Response(
+            JSON.stringify({
+              id: VALID_UUID_2,
+              booked_by_name: 'Артём',
+              booked_at: '2026-12-07T12:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes(`id=eq.${VALID_UUID_3}`)) {
+          return new Response(
+            JSON.stringify({
+              id: VALID_UUID_3,
+              is_received: false,
+              booked_by_token: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: VALID_UUID_2,
+              title: 'Кофемашина',
+              url: null,
+              price: '25000',
+              comment: null,
+              priority: 'really_want',
+              is_received: false,
+              booked_by_name: 'Артём',
+              booked_by_token: `user:${callerId}`,
+              booked_at: '2026-12-07T11:00:00Z',
+              created_at: '2026-12-07T10:00:00Z',
+            },
+            {
+              id: VALID_UUID_3,
+              title: 'Книга',
+              url: null,
+              price: null,
+              comment: null,
+              priority: 'want',
+              is_received: false,
+              booked_by_name: null,
+              booked_by_token: null,
+              booked_at: null,
+              created_at: '2026-12-07T09:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    }, async () => {
+      // Unauthenticated user cannot spoof `user:<uuid>` as guestToken
+      const resSpoof = await workerMod.default.fetch(
+        new Request(`https://app.test/api/wishlist/${shareToken}/unbook`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: VALID_UUID_2,
+            guestToken: `user:${callerId}`,
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resSpoof.status, 400);
+
+      // Authenticated view resolves user_id, ownerName (without email), isOwner, isSaved, and user:<id> booking match
+      const resAuthGet = await workerMod.default.fetch(
+        new Request(`https://app.test/api/wishlist/${shareToken}`, {
+          method: 'GET',
+          headers: { Authorization: 'Bearer valid-jwt-token' },
+        }),
+        testEnv
+      );
+      assert.equal(resAuthGet.status, 200);
+      const getData = await resAuthGet.json();
+      assert.equal(getData.wishlist.id, VALID_UUID_1);
+      assert.equal(getData.wishlist.user_id, ownerId);
+      assert.equal(getData.wishlist.userId, ownerId);
+      assert.equal(getData.wishlist.ownerName, 'Мария');
+      assert.equal(getData.wishlist.isOwner, false);
+      assert.equal(getData.wishlist.isSaved, true);
+      assert.equal(getData.items[0].isBookedByMe, true);
+
+      // Authenticated book stores booked_by_token = user:<callerId>
+      const resAuthBook = await workerMod.default.fetch(
+        new Request(`https://app.test/api/wishlist/${shareToken}/book`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer valid-jwt-token',
+          },
+          body: JSON.stringify({
+            itemId: VALID_UUID_3,
+            guestName: 'Артём',
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resAuthBook.status, 200);
+      assert.equal(bookPatchBody?.booked_by_token, `user:${callerId}`);
+    });
+
+    // removeSavedWishlistInDb only deletes from saved_wishlists (never wishlists)
+    const deletedTables = [];
+    const mockSavedClient = {
+      from(table) {
+        deletedTables.push(table);
+        return {
+          delete() {
+            return {
+              eq() {
+                return {
+                  eq: async () => ({ error: null }),
+                };
+              },
+            };
+          },
+        };
+      },
+    };
+    await wishlistApiMod.removeSavedWishlistInDb(
+      mockSavedClient,
+      callerId,
+      VALID_UUID_1
+    );
+    assert.deepEqual(deletedTables, ['saved_wishlists']);
   });
 });
 

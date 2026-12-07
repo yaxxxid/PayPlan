@@ -15,7 +15,7 @@ import { ProfileSheet } from './components/ProfileSheet';
 import { ShareSheet } from './components/ShareSheet';
 import { Toast } from './components/Toast';
 import { WishlistDetailScreen } from './components/WishlistDetailScreen';
-import { WishlistsScreen } from './components/WishlistsScreen';
+import { WishlistsScreen, type WishlistsTab } from './components/WishlistsScreen';
 import {
   acceptInviteInDb,
   clearBoughtItemsInDb,
@@ -42,9 +42,11 @@ import {
   createWishlistItemInDb,
   deleteWishlistInDb,
   deleteWishlistItemInDb,
+  fetchSavedWishlistsData,
   fetchWishlistsData,
   mapWishlistItemRow,
   mapWishlistRow,
+  removeSavedWishlistInDb,
   updateWishlistInDb,
   updateWishlistItemInDb,
   type DbWishlistItemRow,
@@ -69,6 +71,7 @@ import type {
   PlanColor,
   PlanIcon,
   Priority,
+  SavedWishlist,
   ShoppingItem,
   ShoppingList,
   Wishlist,
@@ -90,6 +93,56 @@ const STATUS_CYCLE: Record<LargeStatus, LargeStatus> = {
 };
 
 const PENDING_INVITE_KEY = 'payplan_pending_invite_token';
+const PENDING_WISHLIST_ACTION_KEY = 'nezabud_pending_wishlist_action';
+
+interface PendingWishlistAction {
+  shareToken: string;
+  autoSave: boolean;
+  createdAt: number;
+}
+
+function readPendingWishlistAction(): PendingWishlistAction | null {
+  try {
+    const raw = localStorage.getItem(PENDING_WISHLIST_ACTION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingWishlistAction>;
+    if (
+      typeof parsed?.shareToken !== 'string' ||
+      !parsed.shareToken.trim() ||
+      typeof parsed.createdAt !== 'number' ||
+      Date.now() - parsed.createdAt > 30 * 60 * 1000
+    ) {
+      localStorage.removeItem(PENDING_WISHLIST_ACTION_KEY);
+      return null;
+    }
+    return {
+      shareToken: parsed.shareToken.trim(),
+      autoSave: Boolean(parsed.autoSave),
+      createdAt: parsed.createdAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePendingWishlistAction(shareToken: string, autoSave: boolean): void {
+  try {
+    localStorage.setItem(
+      PENDING_WISHLIST_ACTION_KEY,
+      JSON.stringify({ shareToken, autoSave, createdAt: Date.now() })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearPendingWishlistAction(): void {
+  try {
+    localStorage.removeItem(PENDING_WISHLIST_ACTION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function extractInviteToken(pathname: string): string | null {
   const match = pathname.match(/^\/invite\/([^/]+)\/?$/);
@@ -150,14 +203,27 @@ function formatSupabaseError(err: unknown, fallback: string): string {
 }
 
 export function App() {
-  const publicWishlistToken = extractWishlistShareToken(window.location.pathname);
+  const [publicWishlistToken, setPublicWishlistToken] = useState<string | null>(
+    () => extractWishlistShareToken(window.location.pathname)
+  );
+  const [showPublicAuth, setShowPublicAuth] = useState(false);
+  const [pendingPublicAutoSaveToken, setPendingPublicAutoSaveToken] = useState<
+    string | null
+  >(() => {
+    const initialToken = extractWishlistShareToken(window.location.pathname);
+    const pending = readPendingWishlistAction();
+    return initialToken && pending?.shareToken === initialToken && pending.autoSave
+      ? pending.shareToken
+      : null;
+  });
 
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(
-    isSupabaseConfigured && !publicWishlistToken
+    isSupabaseConfigured && !extractWishlistShareToken(window.location.pathname)
   );
 
   const [activeSection, setActiveSection] = useState<AppSection>('shopping');
+  const [wishlistsTab, setWishlistsTab] = useState<WishlistsTab>('mine');
   const [lists, setLists] = useState<ShoppingList[]>([]);
   const [items, setItems] = useState<ShoppingItem[]>([]);
   const [rolesByListId, setRolesByListId] = useState<Record<string, ListRole>>(
@@ -172,6 +238,7 @@ export function App() {
   const [dataLoading, setDataLoading] = useState(false);
 
   const [wishlists, setWishlists] = useState<Wishlist[]>([]);
+  const [savedWishlists, setSavedWishlists] = useState<SavedWishlist[]>([]);
   const [wishlistItems, setWishlistItems] = useState<WishlistItem[]>([]);
   const [wishlistsLoading, setWishlistsLoading] = useState(false);
   const [selectedWishlistId, setSelectedWishlistId] = useState<string | null>(
@@ -427,20 +494,54 @@ export function App() {
     }
   }, []);
 
-  // Auth lifecycle
+  // Sync browser back/forward navigation for /w/:shareToken
   useEffect(() => {
-    if (publicWishlistToken || !supabase) {
+    const handlePopState = () => {
+      const nextToken = extractWishlistShareToken(window.location.pathname);
+      setPublicWishlistToken(nextToken);
+      setShowPublicAuth(false);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Auth lifecycle (runs on all routes so /w/:shareToken also recognizes signed-in sessions)
+  useEffect(() => {
+    if (!supabase) {
       setAuthLoading(false);
       return;
     }
 
     let mounted = true;
 
+    const applyAuthenticatedWishlistReturn = (activeSession: Session | null) => {
+      if (!activeSession) return;
+      setShowPublicAuth(false);
+      const pending = readPendingWishlistAction();
+      if (!pending) return;
+
+      clearPendingWishlistAction();
+      const currentRouteToken = extractWishlistShareToken(window.location.pathname);
+      if (currentRouteToken !== pending.shareToken) {
+        window.history.replaceState(
+          {},
+          '',
+          `/w/${encodeURIComponent(pending.shareToken)}`
+        );
+        setPublicWishlistToken(pending.shareToken);
+      }
+      if (pending.autoSave) {
+        setPendingPublicAutoSaveToken(pending.shareToken);
+      }
+    };
+
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
-      setSession(data.session ?? null);
+      const nextSession = data.session ?? null;
+      setSession(nextSession);
+      applyAuthenticatedWishlistReturn(nextSession);
       if (
-        data.session &&
+        nextSession &&
         typeof window !== 'undefined' &&
         window.location.hash.includes('type=recovery')
       ) {
@@ -457,7 +558,9 @@ export function App() {
       if (event === 'PASSWORD_RECOVERY') {
         setIsPasswordRecoveryOpen(true);
       }
-      if (!nextSession) {
+      if (nextSession) {
+        applyAuthenticatedWishlistReturn(nextSession);
+      } else {
         setLists([]);
         setItems([]);
         setRolesByListId({});
@@ -468,6 +571,7 @@ export function App() {
         setPendingInvitePreview(null);
         setIsPasswordRecoveryOpen(false);
         setWishlists([]);
+        setSavedWishlists([]);
         setWishlistItems([]);
         setSelectedWishlistId(null);
         setActiveSection('shopping');
@@ -478,12 +582,13 @@ export function App() {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [publicWishlistToken]);
+  }, []);
 
   // Data loading + pending invite processing + Realtime subscription
   useEffect(() => {
     const client = supabase;
     const userId = session?.user?.id;
+    const accessToken = session?.access_token ?? null;
     if (publicWishlistToken || !client || !userId) return;
 
     let cancelled = false;
@@ -495,13 +600,16 @@ export function App() {
         setInviteError(null);
 
         try {
-          const [preview, data, wlData] = await Promise.all([
+          const [preview, data, wlData, savedData] = await Promise.all([
             fetchInvitePreviewInDb(client, pendingToken),
             fetchWorkspaceData(client, userId),
             fetchWishlistsData(client, userId).catch(() => ({
               wishlists: [] as Wishlist[],
               wishlistItems: [] as WishlistItem[],
             })),
+            fetchSavedWishlistsData(client, userId, accessToken).catch(
+              () => [] as SavedWishlist[]
+            ),
           ]);
           if (cancelled) return;
           setLists(data.lists);
@@ -510,6 +618,7 @@ export function App() {
           setMemberCountsByListId(data.memberCountsByListId);
           setMembersByListId(data.membersByListId);
           setWishlists(wlData.wishlists);
+          setSavedWishlists(savedData);
           setWishlistItems(wlData.wishlistItems);
           setPendingInvitePreview(preview);
         } catch (err) {
@@ -544,12 +653,18 @@ export function App() {
       setDataLoading(true);
       setWishlistsLoading(true);
       try {
-        const [data, wlData] = await Promise.all([
+        const [data, wlData, savedData] = await Promise.all([
           fetchWorkspaceData(client, userId),
           fetchWishlistsData(client, userId).catch((wlErr) => {
             console.warn('[PayPlan] fetchWishlistsData skipped:', wlErr);
             return { wishlists: [] as Wishlist[], wishlistItems: [] as WishlistItem[] };
           }),
+          fetchSavedWishlistsData(client, userId, accessToken).catch(
+            (savedErr) => {
+              console.warn('[PayPlan] fetchSavedWishlistsData skipped:', savedErr);
+              return [] as SavedWishlist[];
+            }
+          ),
         ]);
         if (cancelled) return;
         setLists(data.lists);
@@ -558,6 +673,7 @@ export function App() {
         setMemberCountsByListId(data.memberCountsByListId);
         setMembersByListId(data.membersByListId);
         setWishlists(wlData.wishlists);
+        setSavedWishlists(savedData);
         setWishlistItems(wlData.wishlistItems);
       } catch (err) {
         console.error('[PayPlan] fetchWorkspaceData error:', err);
@@ -578,10 +694,16 @@ export function App() {
 
     // Also load wishlists when returning from an invite link
     if (getPendingInviteToken()) {
-      fetchWishlistsData(client, userId)
-        .then((wlData) => {
+      Promise.all([
+        fetchWishlistsData(client, userId),
+        fetchSavedWishlistsData(client, userId, accessToken).catch(
+          () => [] as SavedWishlist[]
+        ),
+      ])
+        .then(([wlData, savedData]) => {
           if (cancelled) return;
           setWishlists(wlData.wishlists);
+          setSavedWishlists(savedData);
           setWishlistItems(wlData.wishlistItems);
         })
         .catch(() => {});
@@ -590,7 +712,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [session?.user?.id, showToast, publicWishlistToken]);
+  }, [session?.user?.id, session?.access_token, showToast, publicWishlistToken]);
 
   // Dedicated Realtime subscription for shopping lists, items & list members
   useEffect(() => {
@@ -1112,6 +1234,8 @@ export function App() {
 
   const handleSignOut = async () => {
     if (!supabase) return;
+    clearPendingWishlistAction();
+    setPendingPublicAutoSaveToken(null);
     await supabase.auth.signOut();
     setSelectedListId(null);
     setIsShareSheetOpen(false);
@@ -1765,6 +1889,54 @@ export function App() {
     }
   };
 
+  const handleRemoveSavedWishlist = async (saved: SavedWishlist) => {
+    if (!supabase || !session?.user) return;
+    const prevSaved = savedWishlists;
+    setSavedWishlists((prev) =>
+      prev.filter((s) => s.wishlistId !== saved.wishlistId)
+    );
+
+    try {
+      await removeSavedWishlistInDb(
+        supabase,
+        session.user.id,
+        saved.wishlistId
+      );
+      showToast(`Вишлист «${saved.title}» убран из сохранённых`);
+    } catch (err) {
+      console.error('[PayPlan] removeSavedWishlist error:', err);
+      setSavedWishlists(prevSaved);
+      showToast(formatSupabaseError(err, 'Не удалось убрать вишлист'));
+    }
+  };
+
+  const handleOpenSavedWishlist = (saved: SavedWishlist) => {
+    window.history.pushState(
+      {},
+      '',
+      `/w/${encodeURIComponent(saved.shareToken)}`
+    );
+    setShowPublicAuth(false);
+    setPublicWishlistToken(saved.shareToken);
+  };
+
+  const handleReturnFromPublicWishlist = (
+    targetSection?: AppSection,
+    targetWishlistId?: string | null
+  ) => {
+    clearPendingWishlistAction();
+    setPendingPublicAutoSaveToken(null);
+    setShowPublicAuth(false);
+    window.history.replaceState({}, '', '/');
+    setPublicWishlistToken(null);
+    if (targetSection) {
+      setActiveSection(targetSection);
+    }
+    if (targetWishlistId !== undefined) {
+      setSelectedWishlistId(targetWishlistId);
+    }
+  };
+
   const handleDeleteWishlistItem = async (itemId: string) => {
     if (!supabase) return;
     const prevSnapshot = wishlistItems;
@@ -1783,9 +1955,58 @@ export function App() {
   return (
     <div className="min-h-dvh bg-slate-100">
       <div className="max-w-lg mx-auto min-h-dvh bg-slate-50 sm:shadow-xl sm:shadow-slate-200/80 sm:border-x sm:border-slate-200/70 relative">
-        {publicWishlistToken ? (
+        {publicWishlistToken && showPublicAuth && !session ? (
+          <AuthScreen
+            wishlistNotice
+            onBackToWishlist={() => {
+              clearPendingWishlistAction();
+              setPendingPublicAutoSaveToken(null);
+              setShowPublicAuth(false);
+            }}
+          />
+        ) : publicWishlistToken ? (
           <GuestWishlistScreen
             shareToken={publicWishlistToken}
+            session={session}
+            pendingAutoSave={pendingPublicAutoSaveToken === publicWishlistToken}
+            onAutoSaveHandled={() => setPendingPublicAutoSaveToken(null)}
+            onOpenAuth={(autoSave) => {
+              savePendingWishlistAction(publicWishlistToken, autoSave);
+              setPendingPublicAutoSaveToken(
+                autoSave ? publicWishlistToken : null
+              );
+              setShowPublicAuth(true);
+            }}
+            onReturnToApp={() => handleReturnFromPublicWishlist()}
+            onOpenOwnerEdit={(wishlistId) =>
+              handleReturnFromPublicWishlist('wishlists', wishlistId)
+            }
+            onSavedStateChange={(wl, saved) => {
+              if (!session?.user) return;
+              if (saved) {
+                setSavedWishlists((prev) => {
+                  if (prev.some((s) => s.wishlistId === wl.id)) return prev;
+                  return [
+                    {
+                      id: wl.id,
+                      wishlistId: wl.id,
+                      userId: wl.userId ?? '',
+                      title: wl.title,
+                      description: wl.description,
+                      shareToken: publicWishlistToken,
+                      ownerName: wl.ownerName,
+                      savedAt: new Date().toISOString(),
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...prev,
+                  ];
+                });
+              } else {
+                setSavedWishlists((prev) =>
+                  prev.filter((s) => s.wishlistId !== wl.id)
+                );
+              }
+            }}
             onNotify={showToast}
           />
         ) : !isSupabaseConfigured ? (
@@ -1887,7 +2108,10 @@ export function App() {
         ) : activeSection === 'wishlists' ? (
           <WishlistsScreen
             wishlists={wishlists}
+            savedWishlists={savedWishlists}
             wishlistItems={wishlistItems}
+            activeTab={wishlistsTab}
+            onTabChange={setWishlistsTab}
             shoppingCount={lists.filter((l) => !l.isArchived).length}
             userDisplayName={extractDisplayName(session.user)}
             userLogin={extractUserLogin(session.user)}
@@ -1899,6 +2123,8 @@ export function App() {
             onEditProfile={() => setIsProfileSheetOpen(true)}
             onSignOut={handleSignOut}
             onOpenWishlist={(id) => setSelectedWishlistId(id)}
+            onOpenSavedWishlist={handleOpenSavedWishlist}
+            onRemoveSavedWishlist={handleRemoveSavedWishlist}
             onCreateWishlistClick={() => {
               setEditingWishlist(null);
               setIsWishlistSheetOpen(true);
@@ -1913,7 +2139,7 @@ export function App() {
           <DashboardScreen
             lists={lists}
             items={items}
-            wishlistsCount={wishlists.length}
+            wishlistsCount={wishlists.length + savedWishlists.length}
             onSelectSection={handleSelectSection}
             rolesByListId={rolesByListId}
             memberCountsByListId={memberCountsByListId}

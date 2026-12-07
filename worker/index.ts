@@ -202,6 +202,25 @@ async function authenticateCaller(
   return { id: data.user.id };
 }
 
+async function resolvePublicOwnerName(
+  supabase: SupabaseClient,
+  userId?: string | null
+): Promise<string | undefined> {
+  if (!userId || !isUuid(userId)) return undefined;
+  try {
+    const { data, error } = await supabase.auth.admin.getUserById(userId);
+    if (error || !data?.user) return undefined;
+    const meta = data.user.user_metadata as Record<string, unknown> | undefined;
+    const displayName =
+      typeof meta?.display_name === 'string' ? meta.display_name.trim() : '';
+    const username =
+      typeof meta?.username === 'string' ? meta.username.trim() : '';
+    return displayName || username || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function getAuthorizedCoMemberIds(
   supabase: SupabaseClient,
   callerId: string
@@ -979,6 +998,76 @@ export default {
       }
     }
 
+    if (url.pathname === '/api/wishlists/owners' && request.method === 'POST') {
+      try {
+        const supabase = createAdminSupabase(env);
+        const caller = await authenticateCaller(request, supabase);
+        if (!caller) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+
+        const body = (await request.json().catch(() => null)) as {
+          wishlistIds?: unknown;
+        } | null;
+        const rawIds = Array.isArray(body?.wishlistIds) ? body.wishlistIds : [];
+        const safeIds: string[] = [];
+        for (const id of rawIds.slice(0, 50)) {
+          if (isUuid(id)) {
+            safeIds.push(id.trim().toLowerCase());
+          }
+        }
+        if (safeIds.length === 0) {
+          return jsonResponse({ owners: {} });
+        }
+
+        const { data: savedRows, error: savedErr } = await supabase
+          .from('saved_wishlists')
+          .select('wishlist_id')
+          .eq('user_id', caller.id)
+          .in('wishlist_id', safeIds);
+
+        if (savedErr) throw savedErr;
+        const allowedWishlistIds = Array.from(
+          new Set(
+            ((savedRows ?? []) as { wishlist_id: string }[]).map(
+              (r) => r.wishlist_id
+            )
+          )
+        );
+        if (allowedWishlistIds.length === 0) {
+          return jsonResponse({ owners: {} });
+        }
+
+        const { data: wlRows, error: wlErr } = await supabase
+          .from('wishlists')
+          .select('id, user_id')
+          .in('id', allowedWishlistIds);
+
+        if (wlErr) throw wlErr;
+
+        const nameByUserId = new Map<string, string | undefined>();
+        const owners: Record<string, string> = {};
+        for (const row of (wlRows ?? []) as { id: string; user_id: string }[]) {
+          if (!row.user_id) continue;
+          if (!nameByUserId.has(row.user_id)) {
+            nameByUserId.set(
+              row.user_id,
+              await resolvePublicOwnerName(supabase, row.user_id)
+            );
+          }
+          const resolved = nameByUserId.get(row.user_id);
+          if (resolved) {
+            owners[row.id] = resolved;
+          }
+        }
+
+        return jsonResponse({ owners });
+      } catch (err) {
+        console.error('[PayPlan Worker] /api/wishlists/owners error:', err);
+        return jsonResponse({ owners: {} });
+      }
+    }
+
     const wishlistActionMatch = url.pathname.match(
       /^\/api\/wishlist\/([^/]+)\/(book|unbook)$/
     );
@@ -1002,12 +1091,19 @@ export default {
           return jsonResponse({ error: 'Expected valid UUID { itemId }' }, 400);
         }
         const itemId = body.itemId.trim().toLowerCase();
+
+        const supabase = createAdminSupabase(env);
+        const caller = await authenticateCaller(request, supabase);
+        const authBookingToken = caller
+          ? `user:${caller.id.toLowerCase()}`
+          : null;
         const guestToken = parseSafeToken(body.guestToken);
-        if (!guestToken) {
+        const bookingToken = authBookingToken ?? guestToken;
+
+        if (!bookingToken) {
           return jsonResponse({ error: 'Expected valid guestToken' }, 400);
         }
 
-        const supabase = createAdminSupabase(env);
         const { data: wishlist, error: wlErr } = await supabase
           .from('wishlists')
           .select('id')
@@ -1021,10 +1117,15 @@ export default {
         const wishlistId = (wishlist as { id: string }).id;
 
         if (action === 'book') {
-          const guestName =
+          let guestName =
             typeof body.guestName === 'string'
               ? body.guestName.trim().slice(0, 80)
               : '';
+          if (!guestName && caller) {
+            guestName =
+              (await resolvePublicOwnerName(supabase, caller.id)) ||
+              'Пользователь';
+          }
           if (!guestName) {
             return jsonResponse({ error: 'Укажите, как вас подписать' }, 400);
           }
@@ -1063,7 +1164,7 @@ export default {
             .from('wishlist_items')
             .update({
               booked_by_name: guestName,
-              booked_by_token: guestToken,
+              booked_by_token: bookingToken,
               booked_at: bookedAt,
             })
             .eq('id', itemId)
@@ -1136,13 +1237,18 @@ export default {
           );
         }
 
-        if (existingRow.booked_by_token !== guestToken) {
+        const matchesCaller =
+          (authBookingToken && existingRow.booked_by_token === authBookingToken) ||
+          (guestToken && existingRow.booked_by_token === guestToken);
+
+        if (!matchesCaller) {
           return jsonResponse(
             { error: 'Можно снять только свою бронь' },
             403
           );
         }
 
+        const matchedToken = existingRow.booked_by_token;
         const { data: updated, error: updErr } = await supabase
           .from('wishlist_items')
           .update({
@@ -1152,7 +1258,7 @@ export default {
           })
           .eq('id', itemId)
           .eq('wishlist_id', wishlistId)
-          .eq('booked_by_token', guestToken)
+          .eq('booked_by_token', matchedToken)
           .select('id')
           .maybeSingle();
 
@@ -1204,9 +1310,14 @@ export default {
         );
 
         const supabase = createAdminSupabase(env);
+        const caller = await authenticateCaller(request, supabase);
+        const authBookingToken = caller
+          ? `user:${caller.id.toLowerCase()}`
+          : null;
+
         const { data: wishlist, error: wlErr } = await supabase
           .from('wishlists')
-          .select('id, title, description')
+          .select('id, user_id, title, description')
           .eq('share_token', shareToken)
           .maybeSingle();
 
@@ -1216,9 +1327,26 @@ export default {
         }
         const wlRow = wishlist as {
           id: string;
+          user_id?: string | null;
           title: string;
           description: string | null;
         };
+        const ownerId = wlRow.user_id?.trim() || undefined;
+        const isOwner = Boolean(
+          caller && ownerId && caller.id.toLowerCase() === ownerId.toLowerCase()
+        );
+
+        let isSaved = false;
+        if (caller && !isOwner) {
+          const { data: savedRow } = await supabase
+            .from('saved_wishlists')
+            .select('id')
+            .eq('user_id', caller.id)
+            .eq('wishlist_id', wlRow.id)
+            .maybeSingle();
+          isSaved = Boolean(savedRow);
+        }
+        const ownerName = await resolvePublicOwnerName(supabase, ownerId);
 
         const { data: rawItems, error: itemsErr } = await supabase
           .from('wishlist_items')
@@ -1247,9 +1375,9 @@ export default {
           .map((row) => {
             const isBooked = Boolean(row.booked_by_token);
             const isBookedByMe = Boolean(
-              guestToken &&
-                row.booked_by_token &&
-                row.booked_by_token === guestToken
+              row.booked_by_token &&
+                ((authBookingToken && row.booked_by_token === authBookingToken) ||
+                  (guestToken && row.booked_by_token === guestToken))
             );
             const priority =
               row.priority === 'really_want' ||
@@ -1291,8 +1419,13 @@ export default {
           {
             wishlist: {
               id: wlRow.id,
+              userId: ownerId,
+              user_id: ownerId,
               title: wlRow.title,
               description: wlRow.description?.trim() || undefined,
+              ownerName,
+              isOwner,
+              isSaved,
             },
             items,
           },

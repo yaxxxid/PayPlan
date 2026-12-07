@@ -25,9 +25,15 @@ import { PasswordHints } from './PasswordHints';
 
 interface AuthScreenProps {
   inviteNotice?: boolean;
+  wishlistNotice?: boolean;
+  onBackToWishlist?: () => void;
 }
 
-export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
+export function AuthScreen({
+  inviteNotice = false,
+  wishlistNotice = false,
+  onBackToWishlist,
+}: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [login, setLogin] = useState('');
   const [registerEmail, setRegisterEmail] = useState('');
@@ -255,12 +261,33 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
 
         {/* Auth Card */}
         <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-5">
+          {onBackToWishlist && (
+            <button
+              type="button"
+              onClick={onBackToWishlist}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Вернуться к вишлисту</span>
+            </button>
+          )}
+
           {inviteNotice && (
             <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-blue-50 border border-blue-200 text-blue-900 text-xs leading-relaxed">
               <Link2 className="w-4 h-4 shrink-0 mt-0.5 text-blue-600" />
               <span>
                 Войдите или зарегистрируйтесь, чтобы просмотреть приглашение в
                 общий список покупок.
+              </span>
+            </div>
+          )}
+
+          {wishlistNotice && (
+            <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-violet-50 border border-violet-200 text-violet-900 text-xs leading-relaxed">
+              <Link2 className="w-4 h-4 shrink-0 mt-0.5 text-violet-600" />
+              <span>
+                Войдите или зарегистрируйтесь, чтобы сохранить вишлист к себе и
+                управлять своими бронями с любого устройства.
               </span>
             </div>
           )}

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   GuestWishlist,
   GuestWishlistItem,
+  SavedWishlist,
   Wishlist,
   WishlistItem,
   WishlistPriority,
@@ -352,6 +353,175 @@ export async function deleteWishlistItemInDb(
   if (error) throw error;
 }
 
+// --- Saved Wishlists (authenticated friends' wishlists) ---
+
+interface DbSavedWishlistRow {
+  id: string;
+  wishlist_id: string;
+  created_at: string;
+}
+
+export async function fetchSavedWishlistOwners(
+  wishlistIds: readonly string[],
+  accessToken?: string | null
+): Promise<Record<string, string>> {
+  if (!accessToken || wishlistIds.length === 0) return {};
+  try {
+    const res = await fetch('/api/wishlists/owners', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ wishlistIds }),
+    });
+    if (!res.ok) return {};
+    const data = (await res.json().catch(() => null)) as {
+      owners?: Record<string, string>;
+    } | null;
+    return data?.owners && typeof data.owners === 'object' ? data.owners : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function fetchSavedWishlistsData(
+  client: SupabaseClient,
+  userId: string,
+  accessToken?: string | null
+): Promise<SavedWishlist[]> {
+  const safeUserId = assertUuid(userId, 'userId');
+
+  const { data: savedRows, error: savedErr } = await client
+    .from('saved_wishlists')
+    .select('id, wishlist_id, created_at')
+    .eq('user_id', safeUserId)
+    .order('created_at', { ascending: false });
+
+  if (savedErr) throw savedErr;
+
+  const typedSavedRows = (savedRows ?? []) as DbSavedWishlistRow[];
+  if (typedSavedRows.length === 0) return [];
+
+  const wishlistIds = Array.from(
+    new Set(typedSavedRows.map((row) => row.wishlist_id))
+  );
+
+  const [wlResult, ownersMap] = await Promise.all([
+    client
+      .from('wishlists')
+      .select('id, user_id, title, description, share_token, created_at')
+      .in('id', wishlistIds),
+    fetchSavedWishlistOwners(wishlistIds, accessToken),
+  ]);
+
+  if (wlResult.error) throw wlResult.error;
+
+  const wlById = new Map<string, DbWishlistRow>();
+  for (const row of (wlResult.data ?? []) as DbWishlistRow[]) {
+    wlById.set(row.id, row);
+  }
+
+  const result: SavedWishlist[] = [];
+  for (const savedRow of typedSavedRows) {
+    const wl = wlById.get(savedRow.wishlist_id);
+    if (!wl) continue;
+    result.push({
+      id: savedRow.id,
+      wishlistId: wl.id,
+      userId: wl.user_id,
+      title: wl.title,
+      description: wl.description?.trim() || undefined,
+      shareToken: wl.share_token,
+      ownerName: ownersMap[wl.id]?.trim() || undefined,
+      savedAt: savedRow.created_at,
+      createdAt: wl.created_at,
+    });
+  }
+
+  return result;
+}
+
+export async function saveWishlistInDb(
+  client: SupabaseClient,
+  userId: string,
+  wishlistId: string
+): Promise<{ id: string; wishlistId: string; createdAt: string }> {
+  const safeUserId = assertUuid(userId, 'userId');
+  const safeWishlistId = assertUuid(wishlistId, 'wishlistId');
+
+  const { data: existing, error: checkErr } = await client
+    .from('saved_wishlists')
+    .select('id, wishlist_id, created_at')
+    .eq('user_id', safeUserId)
+    .eq('wishlist_id', safeWishlistId)
+    .maybeSingle();
+
+  if (checkErr) throw checkErr;
+  if (existing) {
+    const row = existing as DbSavedWishlistRow;
+    return {
+      id: row.id,
+      wishlistId: row.wishlist_id,
+      createdAt: row.created_at,
+    };
+  }
+
+  const { data: inserted, error: insErr } = await client
+    .from('saved_wishlists')
+    .insert({
+      user_id: safeUserId,
+      wishlist_id: safeWishlistId,
+    })
+    .select('id, wishlist_id, created_at')
+    .single();
+
+  if (insErr) {
+    if ((insErr as { code?: string }).code === '23505') {
+      const { data: retryRow, error: retryErr } = await client
+        .from('saved_wishlists')
+        .select('id, wishlist_id, created_at')
+        .eq('user_id', safeUserId)
+        .eq('wishlist_id', safeWishlistId)
+        .maybeSingle();
+      if (retryErr) throw retryErr;
+      if (retryRow) {
+        const row = retryRow as DbSavedWishlistRow;
+        return {
+          id: row.id,
+          wishlistId: row.wishlist_id,
+          createdAt: row.created_at,
+        };
+      }
+    }
+    throw insErr;
+  }
+
+  const row = inserted as DbSavedWishlistRow;
+  return {
+    id: row.id,
+    wishlistId: row.wishlist_id,
+    createdAt: row.created_at,
+  };
+}
+
+export async function removeSavedWishlistInDb(
+  client: SupabaseClient,
+  userId: string,
+  wishlistId: string
+): Promise<void> {
+  const safeUserId = assertUuid(userId, 'userId');
+  const safeWishlistId = assertUuid(wishlistId, 'wishlistId');
+
+  const { error } = await client
+    .from('saved_wishlists')
+    .delete()
+    .eq('user_id', safeUserId)
+    .eq('wishlist_id', safeWishlistId);
+
+  if (error) throw error;
+}
+
 // --- Guest helpers & Worker API calls (no auth session required) ---
 
 export class GuestWishlistApiError extends Error {
@@ -410,11 +580,15 @@ export function saveGuestName(name: string): string {
 
 export async function fetchGuestWishlist(
   shareToken: string,
-  guestToken?: string | null
+  guestToken?: string | null,
+  accessToken?: string | null
 ): Promise<{ wishlist: GuestWishlist; items: GuestWishlistItem[] }> {
   const headers: Record<string, string> = {};
   if (guestToken && SAFE_TOKEN_REGEX.test(guestToken)) {
     headers['X-Guest-Token'] = guestToken;
+  }
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
   }
 
   const res = await fetch(
@@ -461,7 +635,8 @@ export async function fetchGuestWishlist(
 
 export async function bookGuestWishlistItem(
   shareToken: string,
-  params: { itemId: string; guestName: string; guestToken: string }
+  params: { itemId: string; guestName: string; guestToken?: string },
+  accessToken?: string | null
 ): Promise<{
   id: string;
   isBooked: boolean;
@@ -469,11 +644,18 @@ export async function bookGuestWishlistItem(
   isBookedByMe: boolean;
   bookedAt?: string;
 }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
   const res = await fetch(
     `/api/wishlist/${encodeURIComponent(shareToken)}/book`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(params),
     }
   );
@@ -502,7 +684,8 @@ export async function bookGuestWishlistItem(
 
 export async function unbookGuestWishlistItem(
   shareToken: string,
-  params: { itemId: string; guestToken: string }
+  params: { itemId: string; guestToken?: string },
+  accessToken?: string | null
 ): Promise<{
   id: string;
   isBooked: boolean;
@@ -510,11 +693,18 @@ export async function unbookGuestWishlistItem(
   isBookedByMe: boolean;
   bookedAt?: string | null;
 }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
   const res = await fetch(
     `/api/wishlist/${encodeURIComponent(shareToken)}/unbook`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(params),
     }
   );

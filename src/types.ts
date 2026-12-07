@@ -130,10 +130,26 @@ export interface WishlistItem {
   createdAt: string;
 }
 
-export interface GuestWishlist {
+export interface SavedWishlist {
   id: string;
+  wishlistId: string;
+  userId: string;
   title: string;
   description?: string;
+  shareToken: string;
+  ownerName?: string;
+  savedAt: string;
+  createdAt: string;
+}
+
+export interface GuestWishlist {
+  id: string;
+  userId?: string;
+  title: string;
+  description?: string;
+  ownerName?: string;
+  isOwner?: boolean;
+  isSaved?: boolean;
 }
 
 export interface GuestWishlistItem {
