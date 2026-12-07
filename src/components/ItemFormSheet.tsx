@@ -74,11 +74,18 @@ export function ItemFormSheet({
       setPriceInput('');
       setNote('');
       setLinks([]);
-      setIsUrgent(initialUrgent);
+      setIsUrgent(defaultPriority === 'today' && initialUrgent);
     }
     setDraftUrl('');
     setDraftLabel('');
   }, [isOpen, editingItem, defaultPriority, initialDraftTitle, initialUrgent]);
+
+  const handleSelectPriority = (nextPriority: Priority) => {
+    setPriority(nextPriority);
+    if (nextPriority !== 'today') {
+      setIsUrgent(false);
+    }
+  };
 
   const handleAddLink = () => {
     const normalized = normalizeUrl(draftUrl);
@@ -129,7 +136,7 @@ export function ItemFormSheet({
       price: parsedPrice,
       links: finalLinks,
       note: note.trim() || undefined,
-      isUrgent: !editingItem ? isUrgent : undefined,
+      isUrgent: !editingItem && priority === 'today' ? isUrgent : undefined,
     });
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -169,7 +176,7 @@ export function ItemFormSheet({
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
               Приоритет
             </span>
-            {!editingItem && (
+            {!editingItem && priority === 'today' && (
               <button
                 type="button"
                 onClick={() => setIsUrgent((prev) => !prev)}
@@ -184,7 +191,7 @@ export function ItemFormSheet({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
             {PRIORITIES.map((p) => {
               const meta = PRIORITY_META[p];
               const active = priority === p;
@@ -192,19 +199,19 @@ export function ItemFormSheet({
                 <button
                   key={p}
                   type="button"
-                  onClick={() => setPriority(p)}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-semibold border transition-all flex items-center justify-center gap-1.5 ${
+                  onClick={() => handleSelectPriority(p)}
+                  className={`py-2.5 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-semibold border transition-all flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap ${
                     active
                       ? meta.chipActiveClass
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
                   <span
-                    className={`w-2 h-2 rounded-full ${
+                    className={`w-2 h-2 rounded-full shrink-0 ${
                       active ? 'bg-white' : meta.dotClass
                     }`}
                   />
-                  {meta.label}
+                  <span>{meta.label}</span>
                 </button>
               );
             })}

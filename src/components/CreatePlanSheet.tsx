@@ -57,7 +57,7 @@ export function CreatePlanSheet({
     <BottomSheet
       isOpen={isOpen}
       onClose={onClose}
-      title={editingPlan ? 'Настроить план' : 'Новый список'}
+      title={editingPlan ? 'Настроить список' : 'Новый список'}
     >
       <form onSubmit={handleSubmit} className="space-y-5">
         <div>
@@ -65,7 +65,7 @@ export function CreatePlanSheet({
             htmlFor="plan-title"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
-            Название плана
+            Название списка
           </label>
           <input
             id="plan-title"
@@ -158,7 +158,7 @@ export function CreatePlanSheet({
           disabled={!title.trim()}
           className="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-semibold text-base shadow-lg shadow-slate-900/15 hover:bg-slate-800 active:scale-[0.99] disabled:opacity-40 disabled:pointer-events-none transition-all"
         >
-          {editingPlan ? 'Сохранить изменения' : 'Создать план'}
+          {editingPlan ? 'Сохранить изменения' : 'Создать список'}
         </button>
       </form>
     </BottomSheet>

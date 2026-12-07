@@ -169,6 +169,13 @@ export function PlanDetailScreen({
     setIsQuickInputOpen(true);
   };
 
+  const handleSelectQuickPriority = (nextPriority: Priority) => {
+    setQuickPriority(nextPriority);
+    if (nextPriority !== 'today') {
+      setQuickUrgent(false);
+    }
+  };
+
   const handleQuickSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = quickTitle.trim();
@@ -177,7 +184,7 @@ export function PlanDetailScreen({
       title: trimmed,
       priority: quickPriority,
       links: [],
-      isUrgent: quickUrgent,
+      isUrgent: quickPriority === 'today' && quickUrgent,
     });
     if (priorityFilter !== 'all' && quickPriority !== priorityFilter) {
       onNotify?.(`Добавлено в «${PRIORITY_META[quickPriority].label}»`);
@@ -193,7 +200,7 @@ export function PlanDetailScreen({
   const handleExpandToFullSheet = () => {
     setEditingItem(null);
     setSheetDraftTitle(quickTitle.trim());
-    setSheetDraftUrgent(quickUrgent);
+    setSheetDraftUrgent(quickPriority === 'today' && quickUrgent);
     setIsQuickInputOpen(false);
     setQuickTitle('');
     setQuickUrgent(false);
@@ -226,8 +233,8 @@ export function PlanDetailScreen({
             <button
               type="button"
               onClick={() => onEditPlan(plan)}
-              title="Редактировать план"
-              aria-label="Редактировать план"
+              title="Редактировать список"
+              aria-label="Редактировать список"
               className="flex items-center gap-2 min-w-0 px-2 py-1 rounded-xl hover:bg-slate-200/60 active:bg-slate-200 transition-colors"
             >
               <PlanIconBadge icon={plan.icon} color={plan.color} size="sm" />
@@ -671,11 +678,11 @@ export function PlanDetailScreen({
       {/* Bottom Smart '+' Action OR Quick Inline Input (hidden for viewer) */}
       {canEdit && (
         <div className="fixed bottom-0 inset-x-0 z-30 pointer-events-none">
-          <div className="max-w-lg mx-auto px-4 pb-5 pt-3 bg-gradient-to-t from-slate-100 via-slate-100/95 to-transparent">
+          <div className="max-w-lg mx-auto px-2.5 sm:px-4 pb-5 pt-3 bg-gradient-to-t from-slate-100 via-slate-100/95 to-transparent">
             {isQuickInputOpen ? (
               <form
                 onSubmit={handleQuickSubmit}
-                className="pointer-events-auto bg-white rounded-3xl p-3 border border-slate-200 shadow-2xl shadow-slate-900/15 space-y-2.5 animate-slide-up"
+                className="pointer-events-auto bg-white rounded-3xl p-2.5 sm:p-3 border border-slate-200 shadow-2xl shadow-slate-900/15 space-y-2.5 animate-slide-up"
               >
                 <div className="flex items-center gap-2">
                   <input
@@ -714,7 +721,7 @@ export function PlanDetailScreen({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap overflow-x-auto no-scrollbar">
                   {PRIORITY_OPTIONS.map((p) => {
                     const meta = PRIORITY_META[p];
                     const active = quickPriority === p;
@@ -722,41 +729,43 @@ export function PlanDetailScreen({
                       <button
                         key={p}
                         type="button"
-                        onClick={() => setQuickPriority(p)}
-                        className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-semibold border transition-all flex items-center justify-center gap-1.5 ${
+                        onClick={() => handleSelectQuickPriority(p)}
+                        className={`flex-1 min-w-fit py-1.5 px-1.5 sm:px-2.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
                           active
                             ? meta.chipActiveClass
                             : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
                         <span
-                          className={`w-1.5 h-1.5 rounded-full ${
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                             active ? 'bg-white' : meta.dotClass
                           }`}
                         />
-                        {meta.label}
+                        <span>{meta.label}</span>
                       </button>
                     );
                   })}
 
-                  <button
-                    type="button"
-                    onClick={() => setQuickUrgent((prev) => !prev)}
-                    title="Мгновенный пуш участникам (минуя очередь)"
-                    aria-label="Срочно"
-                    className={`py-1.5 px-2.5 rounded-xl text-xs font-semibold border transition-all flex items-center justify-center gap-1 shrink-0 ${
-                      quickUrgent
-                        ? 'bg-amber-500 text-white border-amber-500 shadow-sm shadow-amber-200'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Zap
-                      className={`w-3.5 h-3.5 ${
-                        quickUrgent ? 'fill-white' : 'text-amber-500'
+                  {quickPriority === 'today' && (
+                    <button
+                      type="button"
+                      onClick={() => setQuickUrgent((prev) => !prev)}
+                      title="Мгновенный пуш участникам (минуя очередь)"
+                      aria-label="Срочно"
+                      className={`py-1.5 px-1.5 sm:px-2.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition-all flex items-center justify-center gap-0.5 sm:gap-1 whitespace-nowrap shrink-0 ${
+                        quickUrgent
+                          ? 'bg-amber-500 text-white border-amber-500 shadow-sm shadow-amber-200'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                       }`}
-                    />
-                    <span>Срочно</span>
-                  </button>
+                    >
+                      <Zap
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          quickUrgent ? 'fill-white' : 'text-amber-500'
+                        }`}
+                      />
+                      <span>Срочно</span>
+                    </button>
+                  )}
                 </div>
               </form>
             ) : (

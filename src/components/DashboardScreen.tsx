@@ -290,8 +290,8 @@ export function DashboardScreen({
                       <button
                         type="button"
                         onClick={() => onEditPlan(list)}
-                        title="Редактировать план"
-                        aria-label="Редактировать план"
+                        title="Редактировать список"
+                        aria-label="Редактировать список"
                         className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                       >
                         <Pencil className="w-4 h-4" />
