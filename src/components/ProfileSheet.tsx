@@ -8,6 +8,7 @@ import {
   Clock,
   Loader2,
   Lock,
+  Mail,
   User,
 } from 'lucide-react';
 import {
@@ -20,9 +21,12 @@ import { supabase } from '../lib/supabase';
 import type { NotificationSettings, ShoppingList } from '../types';
 import {
   extractDisplayName,
+  extractProfileEmail,
   extractUserLogin,
+  isSyntheticEmail,
   loginToAuthEmail,
   translateAuthError,
+  validateEmail,
   validateLogin,
 } from '../utils/auth';
 import type { PushToggleStatus } from '../utils/pushNotifications';
@@ -63,6 +67,7 @@ export function ProfileSheet({
 }: ProfileSheetProps) {
   const [displayName, setDisplayName] = useState('');
   const [login, setLogin] = useState('');
+  const [profileEmail, setProfileEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
@@ -84,6 +89,7 @@ export function ProfileSheet({
     if (!isOpen) return;
     setDisplayName(extractDisplayName(user));
     setLogin(extractUserLogin(user));
+    setProfileEmail(extractProfileEmail(user));
     setNewPassword('');
     setConfirmPassword('');
     setError(null);
@@ -193,12 +199,35 @@ export function ProfileSheet({
     }
 
     const normalizedLogin = login.trim().toLowerCase();
-    const targetEmail = loginToAuthEmail(normalizedLogin);
-    const currentEmail = (user.email ?? '').toLowerCase();
+    const trimmedEmail = profileEmail.trim().toLowerCase();
+    const currentAuthEmail = (user.email ?? '').trim().toLowerCase();
+    const hasRealAuthEmail =
+      Boolean(currentAuthEmail) && !isSyntheticEmail(currentAuthEmail);
+
+    if (trimmedEmail) {
+      const emailErr = validateEmail(trimmedEmail);
+      if (emailErr) {
+        setError(emailErr);
+        return;
+      }
+    } else if (hasRealAuthEmail) {
+      setError('Email нельзя удалить из профиля');
+      return;
+    }
+
+    const targetEmail = trimmedEmail
+      ? trimmedEmail
+      : hasRealAuthEmail
+        ? currentAuthEmail
+        : loginToAuthEmail(normalizedLogin);
+    const currentEmail = currentAuthEmail;
+    const currentSavedProfileEmail = extractProfileEmail(user);
     const currentLogin = extractUserLogin(user).toLowerCase();
     const currentName = extractDisplayName(user);
 
     const emailChanged = targetEmail !== currentEmail;
+    const recoveryMetaChanged =
+      trimmedEmail !== currentSavedProfileEmail;
     const loginMetaChanged = normalizedLogin !== currentLogin;
     const nameChanged = trimmedName !== currentName;
     const wantsPasswordChange = Boolean(newPassword || confirmPassword);
@@ -216,6 +245,7 @@ export function ProfileSheet({
 
     if (
       !emailChanged &&
+      !recoveryMetaChanged &&
       !loginMetaChanged &&
       !nameChanged &&
       !wantsPasswordChange
@@ -232,6 +262,7 @@ export function ProfileSheet({
         ...user.user_metadata,
         username: normalizedLogin,
         display_name: trimmedName || null,
+        recovery_email: trimmedEmail || null,
       };
 
       const updatePayload: {
@@ -367,6 +398,36 @@ export function ProfileSheet({
           </div>
           <p className="text-[11px] text-slate-400 mt-1.5">
             Используется для входа: латиница, цифры, «_», «-», «.» без кириллицы
+          </p>
+        </div>
+
+        <div>
+          <label
+            htmlFor="profile-email"
+            className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+          >
+            Email (для восстановления пароля)
+          </label>
+          <div className="relative">
+            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              id="profile-email"
+              type="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              value={profileEmail}
+              onChange={(e) => {
+                setProfileEmail(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="name@example.com"
+              className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+            />
+          </div>
+          <p className="text-[11px] text-slate-400 mt-1.5">
+            При сбросе пароля система сверяет введённую почту с этим адресом
           </p>
         </div>
 

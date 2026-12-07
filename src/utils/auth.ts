@@ -175,6 +175,32 @@ export function loginToAuthEmail(login: string): string {
     : `${normalized}@${SYNTHETIC_DOMAIN}`;
 }
 
+export function isSyntheticEmail(email?: string | null): boolean {
+  const normalized = (email ?? '').trim().toLowerCase();
+  return normalized.endsWith(`@${SYNTHETIC_DOMAIN}`);
+}
+
+export function extractProfileEmail(user: User): string {
+  const authEmail = (user.email ?? '').trim().toLowerCase();
+  if (authEmail && !isSyntheticEmail(authEmail)) {
+    return authEmail;
+  }
+  const metaEmail = user.user_metadata?.recovery_email;
+  if (typeof metaEmail === 'string') {
+    const clean = metaEmail.trim().toLowerCase();
+    if (clean && !isSyntheticEmail(clean) && !validateEmail(clean)) {
+      return clean;
+    }
+  }
+  return '';
+}
+
+export function doesEmailMatchProfile(user: User, enteredEmail: string): boolean {
+  const saved = extractProfileEmail(user);
+  const candidate = enteredEmail.trim().toLowerCase();
+  return Boolean(saved && candidate && saved === candidate);
+}
+
 export function extractUserLogin(user: User): string {
   const metaUsername = user.user_metadata?.username;
   if (typeof metaUsername === 'string' && metaUsername.trim()) {

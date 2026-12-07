@@ -1987,6 +1987,7 @@ export function App() {
       {session && (
         <PasswordRecoveryModal
           isOpen={isPasswordRecoveryOpen}
+          user={session.user}
           onSuccess={() => {
             setIsPasswordRecoveryOpen(false);
             if (window.location.hash.includes('type=recovery')) {

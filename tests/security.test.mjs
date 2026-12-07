@@ -82,6 +82,7 @@ describe('Static SQL Injection & RLS Hardening Audit', () => {
       'supabase_stage4.sql',
       'supabase_notifications.sql',
       'supabase_push.sql',
+      'supabase_auth_recovery.sql',
     ];
 
     for (const fileName of sqlFiles) {
@@ -164,6 +165,34 @@ describe('Auth Input Validation (SQLi payloads rejected)', () => {
     assert.notEqual(authMod.validateStrongPassword('aaaaa111'), null);
     assert.equal(authMod.validateStrongPassword('Summer94Buy'), null);
     assert.equal(authMod.validateStrongPassword('MyPlan#2026'), null);
+  });
+
+  test('extractProfileEmail and doesEmailMatchProfile enforce real profile email matching', () => {
+    const legacySyntheticUser = {
+      email: 'alexey@payplan.app',
+      user_metadata: { username: 'alexey' },
+    };
+    assert.equal(authMod.isSyntheticEmail('alexey@payplan.app'), true);
+    assert.equal(authMod.isSyntheticEmail('alexey@example.com'), false);
+    assert.equal(authMod.extractProfileEmail(legacySyntheticUser), '');
+    assert.equal(
+      authMod.doesEmailMatchProfile(legacySyntheticUser, 'alexey@payplan.app'),
+      false
+    );
+
+    const realEmailUser = {
+      email: 'Alexey@Example.com',
+      user_metadata: { username: 'alexey', recovery_email: 'alexey@example.com' },
+    };
+    assert.equal(authMod.extractProfileEmail(realEmailUser), 'alexey@example.com');
+    assert.equal(
+      authMod.doesEmailMatchProfile(realEmailUser, 'ALEXEY@example.com '),
+      true
+    );
+    assert.equal(
+      authMod.doesEmailMatchProfile(realEmailUser, 'attacker@evil.com'),
+      false
+    );
   });
 });
 
@@ -754,5 +783,168 @@ describe('Invite Preview & Leaving Shared List', () => {
       () => apiMod.leaveListInDb(blockedClient, VALID_UUID_1, VALID_UUID_2),
       /list_members_delete_self/
     );
+  });
+});
+
+describe('Worker /api/auth/request-password-reset Profile Email Match', () => {
+  const testEnv = {
+    ASSETS: { fetch: async () => new Response('ok') },
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'service-role-test-key',
+    VAPID_PUBLIC_KEY: 'test-public',
+    VAPID_PRIVATE_KEY: 'test-private',
+  };
+
+  async function withMockFetch(handler, fn) {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = handler;
+    try {
+      await fn();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  test('Rejects password reset when email does not match profile email (RPC or listUsers fallback)', async () => {
+    let recoverCalls = 0;
+
+    await withMockFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/rest/v1/rpc/verify_recovery_identity')) {
+        return new Response(JSON.stringify(false), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/auth/v1/recover')) {
+        recoverCalls += 1;
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      return new Response('[]', { status: 200 });
+    }, async () => {
+      const resWrongEmail = await workerMod.default.fetch(
+        new Request('https://app.test/api/auth/request-password-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            login: 'victim_login',
+            email: 'attacker@example.com',
+            redirectTo: 'https://app.test',
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resWrongEmail.status, 400);
+
+      const resSynthetic = await workerMod.default.fetch(
+        new Request('https://app.test/api/auth/request-password-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            login: 'victim_login',
+            email: 'victim_login@payplan.app',
+            redirectTo: 'https://app.test',
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resSynthetic.status, 400);
+    });
+
+    assert.equal(recoverCalls, 0);
+  });
+
+  test('Allows password reset only when login and saved profile email match (listUsers fallback)', async () => {
+    let recoverPayload = null;
+
+    await withMockFetch(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/rest/v1/rpc/verify_recovery_identity')) {
+        return new Response(
+          JSON.stringify({ code: 'PGRST202', message: 'Function not found' }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/auth/v1/admin/users')) {
+        return new Response(
+          JSON.stringify({
+            users: [
+              {
+                id: VALID_UUID_1,
+                email: 'alexey@example.com',
+                user_metadata: { username: 'alexey_user', display_name: 'Алексей' },
+              },
+              {
+                id: VALID_UUID_2,
+                email: 'legacy@payplan.app',
+                user_metadata: { username: 'legacy_user' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/auth/v1/recover')) {
+        const bodyText =
+          typeof init?.body === 'string'
+            ? init.body
+            : typeof input?.text === 'function'
+            ? await input.clone().text()
+            : '';
+        recoverPayload = bodyText ? JSON.parse(bodyText) : {};
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('[]', { status: 200 });
+    }, async () => {
+      const resLegacy = await workerMod.default.fetch(
+        new Request('https://app.test/api/auth/request-password-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            login: 'legacy_user',
+            email: 'someone@example.com',
+            redirectTo: 'https://app.test',
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resLegacy.status, 400);
+      assert.equal(recoverPayload, null);
+
+      const resMismatch = await workerMod.default.fetch(
+        new Request('https://app.test/api/auth/request-password-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            login: 'alexey_user',
+            email: 'wrong@example.com',
+            redirectTo: 'https://app.test',
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resMismatch.status, 400);
+      assert.equal(recoverPayload, null);
+
+      const resMatched = await workerMod.default.fetch(
+        new Request('https://app.test/api/auth/request-password-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            login: 'Alexey_User',
+            email: 'ALEXEY@example.com',
+            redirectTo: 'https://app.test',
+          }),
+        }),
+        testEnv
+      );
+      assert.equal(resMatched.status, 200);
+      const data = await resMatched.json();
+      assert.equal(data.ok, true);
+      assert.equal(recoverPayload?.email, 'alexey@example.com');
+    });
   });
 });

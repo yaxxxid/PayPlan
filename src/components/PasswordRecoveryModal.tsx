@@ -1,20 +1,38 @@
 import { useState } from 'react';
-import { AlertCircle, Eye, EyeOff, KeyRound, Loader2, Lock } from 'lucide-react';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
+import {
+  AlertCircle,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Lock,
+  Mail,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { translateAuthError, validateStrongPassword } from '../utils/auth';
+import {
+  doesEmailMatchProfile,
+  extractProfileEmail,
+  translateAuthError,
+  validateEmail,
+  validateStrongPassword,
+} from '../utils/auth';
 import { PasswordHints } from './PasswordHints';
 
 interface PasswordRecoveryModalProps {
   isOpen: boolean;
+  user: SupabaseUser;
   onSuccess: () => void;
   onCancel: () => void;
 }
 
 export function PasswordRecoveryModal({
   isOpen,
+  user,
   onSuccess,
   onCancel,
 }: PasswordRecoveryModalProps) {
+  const [confirmEmail, setConfirmEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -23,14 +41,47 @@ export function PasswordRecoveryModal({
 
   if (!isOpen) return null;
 
+  const profileEmail = extractProfileEmail(user);
+  const emailFormatError =
+    confirmEmail.length > 0 ? validateEmail(confirmEmail) : null;
+  const emailMismatch =
+    Boolean(confirmEmail.trim()) &&
+    !emailFormatError &&
+    !doesEmailMatchProfile(user, confirmEmail);
   const pwdError = validateStrongPassword(newPassword);
   const confirmMismatch =
     confirmPassword.length > 0 && newPassword !== confirmPassword;
-  const canSubmit = !pwdError && newPassword === confirmPassword && !saving;
+
+  const canSubmit =
+    Boolean(profileEmail) &&
+    doesEmailMatchProfile(user, confirmEmail) &&
+    !pwdError &&
+    newPassword === confirmPassword &&
+    !saving;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || saving) return;
+
+    if (!profileEmail) {
+      setError(
+        'В профиле аккаунта не указана электронная почта. Восстановление пароля невозможно.'
+      );
+      return;
+    }
+
+    const emailErr = validateEmail(confirmEmail);
+    if (emailErr) {
+      setError(emailErr);
+      return;
+    }
+
+    if (!doesEmailMatchProfile(user, confirmEmail)) {
+      setError(
+        'Введённый Email не совпадает с электронной почтой, сохранённой в профиле.'
+      );
+      return;
+    }
 
     const validationErr = validateStrongPassword(newPassword);
     if (validationErr) {
@@ -52,6 +103,7 @@ export function PasswordRecoveryModal({
         setError(translateAuthError(updErr.message));
         return;
       }
+      setConfirmEmail('');
       setNewPassword('');
       setConfirmPassword('');
       onSuccess();
@@ -73,13 +125,23 @@ export function PasswordRecoveryModal({
           </span>
           <div>
             <h2 className="text-lg font-bold text-slate-900 leading-tight">
-              Новый пароль
+              Восстановление пароля
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Придумайте надёжный пароль для вашего аккаунта
+              Подтвердите Email из профиля и задайте новый пароль
             </p>
           </div>
         </div>
+
+        {!profileEmail && (
+          <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs leading-relaxed">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              В профиле этого аккаунта не указана реальная электронная почта —
+              восстановление пароля заблокировано.
+            </span>
+          </div>
+        )}
 
         {error && (
           <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs leading-relaxed">
@@ -89,6 +151,45 @@ export function PasswordRecoveryModal({
         )}
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div>
+            <label
+              htmlFor="recovery-confirm-email"
+              className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+            >
+              Email из профиля *
+            </label>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="recovery-confirm-email"
+                type="email"
+                autoComplete="email"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                autoFocus
+                required
+                value={confirmEmail}
+                onChange={(e) => {
+                  setConfirmEmail(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="Введите Email, указанный в профиле"
+                className={`w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all ${
+                  emailFormatError || emailMismatch
+                    ? 'border-rose-300'
+                    : 'border-slate-200'
+                }`}
+              />
+            </div>
+            {(emailFormatError || emailMismatch) && (
+              <p className="text-[11px] font-medium text-rose-600 mt-1.5">
+                {emailFormatError ??
+                  'Введённый Email не совпадает с почтой, сохранённой в профиле'}
+              </p>
+            )}
+          </div>
+
           <div>
             <label
               htmlFor="recovery-new-password"
@@ -102,7 +203,6 @@ export function PasswordRecoveryModal({
                 id="recovery-new-password"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="new-password"
-                autoFocus
                 required
                 value={newPassword}
                 onChange={(e) => {

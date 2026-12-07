@@ -680,9 +680,185 @@ async function processEveningDigests(
   }
 }
 
+const EMAIL_CHECK_REGEX =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
+
+async function verifyRecoveryLoginAndEmail(
+  supabase: SupabaseClient,
+  cleanLogin: string,
+  cleanEmail: string
+): Promise<boolean> {
+  if (!cleanLogin || !cleanEmail || cleanEmail.endsWith('@payplan.app')) {
+    return false;
+  }
+
+  const { data: rpcMatched, error: rpcErr } = await supabase.rpc(
+    'verify_recovery_identity',
+    {
+      p_login: cleanLogin,
+      p_email: cleanEmail,
+    }
+  );
+
+  if (!rpcErr) {
+    return Boolean(rpcMatched);
+  }
+
+  const code =
+    typeof (rpcErr as { code?: unknown }).code === 'string'
+      ? (rpcErr as { code: string }).code
+      : '';
+  if (code !== 'PGRST202' && code !== '42883') {
+    throw rpcErr;
+  }
+
+  // Fallback via Supabase Auth Admin API if verify_recovery_identity RPC isn't installed yet
+  const perPage = 100;
+  for (let page = 1; page <= 20; page += 1) {
+    const { data, error } = await supabase.auth.admin.listUsers({
+      page,
+      perPage,
+    });
+    if (error) throw error;
+
+    const users = data?.users ?? [];
+    for (const user of users) {
+      const userEmail = (user.email ?? '').trim().toLowerCase();
+      const metaUsername =
+        typeof user.user_metadata?.username === 'string'
+          ? user.user_metadata.username.trim().toLowerCase()
+          : '';
+      const metaDisplayName =
+        typeof user.user_metadata?.display_name === 'string'
+          ? user.user_metadata.display_name.trim().toLowerCase()
+          : '';
+      const metaRecoveryEmail =
+        typeof user.user_metadata?.recovery_email === 'string'
+          ? user.user_metadata.recovery_email.trim().toLowerCase()
+          : '';
+
+      const loginMatches =
+        metaUsername === cleanLogin ||
+        metaDisplayName === cleanLogin ||
+        userEmail === cleanLogin ||
+        userEmail === `${cleanLogin}@payplan.app`;
+
+      if (!loginMatches) continue;
+
+      const savedProfileEmail =
+        userEmail && !userEmail.endsWith('@payplan.app')
+          ? userEmail
+          : metaRecoveryEmail;
+
+      if (
+        savedProfileEmail &&
+        !savedProfileEmail.endsWith('@payplan.app') &&
+        savedProfileEmail === cleanEmail
+      ) {
+        return true;
+      }
+    }
+
+    if (users.length < perPage) break;
+  }
+
+  return false;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    if (
+      url.pathname === '/api/auth/request-password-reset' &&
+      request.method === 'POST'
+    ) {
+      try {
+        const body = (await request.json().catch(() => null)) as {
+          login?: unknown;
+          email?: unknown;
+          redirectTo?: unknown;
+        } | null;
+
+        const cleanLogin =
+          typeof body?.login === 'string'
+            ? body.login.trim().toLowerCase()
+            : '';
+        const cleanEmail =
+          typeof body?.email === 'string'
+            ? body.email.trim().toLowerCase()
+            : '';
+
+        if (!cleanLogin || cleanLogin.length < 3 || cleanLogin.length > 64 || /\s/.test(cleanLogin)) {
+          return jsonResponse(
+            { ok: false, error: 'Введите корректный логин' },
+            400
+          );
+        }
+
+        if (
+          !cleanEmail ||
+          cleanEmail.length > 254 ||
+          cleanEmail.includes('..') ||
+          !EMAIL_CHECK_REGEX.test(cleanEmail)
+        ) {
+          return jsonResponse(
+            { ok: false, error: 'Введите корректный Email' },
+            400
+          );
+        }
+
+        let safeRedirectTo = url.origin;
+        if (typeof body?.redirectTo === 'string' && body.redirectTo.trim()) {
+          try {
+            const parsedRedirect = new URL(body.redirectTo.trim());
+            if (parsedRedirect.origin === url.origin) {
+              safeRedirectTo = parsedRedirect.origin;
+            }
+          } catch {
+            // Keep default url.origin
+          }
+        }
+
+        const supabase = createAdminSupabase(env);
+        const matches = await verifyRecoveryLoginAndEmail(
+          supabase,
+          cleanLogin,
+          cleanEmail
+        );
+
+        if (!matches) {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                'Указанный Email не совпадает с почтой, сохранённой в профиле этого пользователя.',
+            },
+            400
+          );
+        }
+
+        const { error: resetErr } = await supabase.auth.resetPasswordForEmail(
+          cleanEmail,
+          { redirectTo: safeRedirectTo }
+        );
+        if (resetErr) {
+          return jsonResponse(
+            { ok: false, error: resetErr.message },
+            400
+          );
+        }
+
+        return jsonResponse({ ok: true });
+      } catch (err) {
+        console.error('[PayPlan Worker] /api/auth/request-password-reset error:', err);
+        const info = extractErrorInfo(err);
+        return jsonResponse(
+          { ok: false, error: info.message },
+          500
+        );
+      }
+    }
 
     if (url.pathname === '/api/push/send' && request.method === 'POST') {
       try {

@@ -32,6 +32,7 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
   const [login, setLogin] = useState('');
   const [registerEmail, setRegisterEmail] = useState('');
   const [registerName, setRegisterName] = useState('');
+  const [resetLogin, setResetLogin] = useState('');
   const [resetEmail, setResetEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -46,6 +47,8 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
     registerName.length > 0 ? validateStrictUsername(registerName) : null;
   const registerPasswordError =
     password.length > 0 ? validateStrongPassword(password) : null;
+  const resetLoginError =
+    resetLogin.length > 0 ? validateLogin(resetLogin) : null;
   const resetEmailError =
     resetEmail.length > 0 ? validateEmail(resetEmail) : null;
 
@@ -80,8 +83,13 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
     setMode(nextMode);
     setError(null);
     setInfoMessage(null);
-    if (nextMode === 'forgot' && login.includes('@') && !resetEmail) {
-      setResetEmail(login.trim());
+    if (nextMode === 'forgot') {
+      const trimmedLogin = login.trim();
+      if (trimmedLogin.includes('@') && !resetEmail) {
+        setResetEmail(trimmedLogin);
+      } else if (trimmedLogin && !trimmedLogin.includes('@') && !resetLogin) {
+        setResetLogin(trimmedLogin);
+      }
     }
   };
 
@@ -93,26 +101,55 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
     setInfoMessage(null);
 
     if (mode === 'forgot') {
+      const loginErr = validateLogin(resetLogin);
+      if (loginErr) {
+        setError(loginErr);
+        return;
+      }
       const emailErr = validateEmail(resetEmail);
       if (emailErr) {
         setError(emailErr);
         return;
       }
 
+      const normalizedResetLogin = resetLogin.trim().toLowerCase();
       const normalizedResetEmail = resetEmail.trim().toLowerCase();
       setLoading(true);
       try {
-        const { error: resetError } =
-          await supabase.auth.resetPasswordForEmail(normalizedResetEmail, {
+        const res = await fetch('/api/auth/request-password-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            login: normalizedResetLogin,
+            email: normalizedResetEmail,
             redirectTo: window.location.origin,
-          });
-        if (resetError) {
-          setError(translateAuthError(resetError.message));
-        } else {
-          setInfoMessage(
-            `Письмо для сброса пароля отправлено на ${normalizedResetEmail}. Перейдите по ссылке из письма, чтобы задать новый пароль.`
+          }),
+        });
+
+        const contentType = res.headers.get('content-type') ?? '';
+        if (!contentType.includes('application/json')) {
+          setError(
+            'Серверная проверка соответствия логина и Email (/api/auth/request-password-reset) доступна через wrangler dev или после деплоя на Cloudflare.'
           );
+          return;
         }
+
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok) {
+          setError(
+            data?.error ||
+              'Указанный Email не совпадает с почтой, сохранённой в профиле этого пользователя.'
+          );
+          return;
+        }
+
+        setInfoMessage(
+          `Почта подтверждена. Письмо для сброса пароля отправлено на ${normalizedResetEmail}. Перейдите по ссылке из письма, чтобы задать новый пароль.`
+        );
       } catch {
         setError('Не удалось подключиться к серверу. Проверьте сеть.');
       } finally {
@@ -180,6 +217,7 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
           data: {
             username: cleanName,
             display_name: cleanName,
+            recovery_email: normalizedEmail,
           },
         },
       });
@@ -284,41 +322,82 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
             {mode === 'forgot' ? (
-              <div>
-                <label
-                  htmlFor="auth-reset-email"
-                  className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
-                >
-                  Email для восстановления
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="auth-reset-email"
-                    type="email"
-                    autoComplete="email"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    required
-                    value={resetEmail}
-                    onChange={(e) => {
-                      setResetEmail(e.target.value);
-                      if (error) setError(null);
-                    }}
-                    placeholder="name@example.com"
-                    className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
-                  />
+              <>
+                <div>
+                  <label
+                    htmlFor="auth-reset-login"
+                    className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+                  >
+                    Логин аккаунта *
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="auth-reset-login"
+                      type="text"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      value={resetLogin}
+                      onChange={(e) => {
+                        setResetLogin(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="Например: alex_home"
+                      className={`w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all ${
+                        resetLoginError ? 'border-rose-300' : 'border-slate-200'
+                      }`}
+                    />
+                  </div>
+                  {resetLoginError && (
+                    <p className="text-[11px] font-medium text-rose-600 mt-1.5">
+                      {resetLoginError}
+                    </p>
+                  )}
                 </div>
-                <p
-                  className={`text-[11px] mt-1.5 ${
-                    resetEmailError ? 'text-rose-600 font-medium' : 'text-slate-400'
-                  }`}
-                >
-                  {resetEmailError ??
-                    'Отправим ссылку для создания нового пароля'}
-                </p>
-              </div>
+
+                <div>
+                  <label
+                    htmlFor="auth-reset-email"
+                    className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+                  >
+                    Email из профиля *
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="auth-reset-email"
+                      type="email"
+                      autoComplete="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      value={resetEmail}
+                      onChange={(e) => {
+                        setResetEmail(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="name@example.com"
+                      className={`w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all ${
+                        resetEmailError ? 'border-rose-300' : 'border-slate-200'
+                      }`}
+                    />
+                  </div>
+                  <p
+                    className={`text-[11px] mt-1.5 ${
+                      resetEmailError
+                        ? 'text-rose-600 font-medium'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {resetEmailError ??
+                      'Для защиты от кражи аккаунта Email должен совпадать с почтой в профиле'}
+                  </p>
+                </div>
+              </>
             ) : mode === 'register' ? (
               <>
                 <div>
@@ -522,7 +601,8 @@ export function AuthScreen({ inviteNotice = false }: AuthScreenProps) {
               disabled={
                 loading ||
                 (mode === 'forgot'
-                  ? Boolean(validateEmail(resetEmail))
+                  ? Boolean(validateLogin(resetLogin)) ||
+                    Boolean(validateEmail(resetEmail))
                   : mode === 'register'
                     ? !isRegisterValid
                     : !login.trim() || password.length < 6)
