@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Banknote, Link2, MessageSquareText } from 'lucide-react';
+import { Banknote, Link2, MessageSquareText, Plus, X } from 'lucide-react';
 import { WISHLIST_PRIORITY_META } from '../constants';
 import type { WishlistItem, WishlistPriority } from '../types';
+import {
+  MAX_WISHLIST_URLS,
+  normalizeWishlistPrice,
+  normalizeWishlistUrlCandidate,
+  parseWishlistUrls,
+  sanitizeWishlistPriceInput,
+} from '../utils/wishlist';
 import { BottomSheet } from './BottomSheet';
 
 interface WishlistItemFormSheetProps {
@@ -12,7 +19,7 @@ interface WishlistItemFormSheetProps {
     id?: string;
     title: string;
     priority: WishlistPriority;
-    url?: string;
+    urls: string[];
     price?: string;
     comment?: string;
   }) => void;
@@ -32,7 +39,7 @@ export function WishlistItemFormSheet({
 }: WishlistItemFormSheetProps) {
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState<WishlistPriority>('want');
-  const [url, setUrl] = useState('');
+  const [urlInputs, setUrlInputs] = useState<string[]>(['']);
   const [price, setPrice] = useState('');
   const [comment, setComment] = useState('');
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -41,40 +48,74 @@ export function WishlistItemFormSheet({
     if (!isOpen) return;
     setUrlError(null);
     if (editingItem) {
+      const existingUrls =
+        editingItem.urls && editingItem.urls.length > 0
+          ? editingItem.urls
+          : parseWishlistUrls(editingItem.url);
       setTitle(editingItem.title);
       setPriority(editingItem.priority);
-      setUrl(editingItem.url ?? '');
-      setPrice(editingItem.price ?? '');
+      setUrlInputs(existingUrls.length > 0 ? existingUrls : ['']);
+      setPrice(sanitizeWishlistPriceInput(editingItem.price));
       setComment(editingItem.comment ?? '');
     } else {
       setTitle('');
       setPriority('want');
-      setUrl('');
+      setUrlInputs(['']);
       setPrice('');
       setComment('');
     }
   }, [isOpen, editingItem]);
+
+  const handleUrlChange = (index: number, value: string) => {
+    setUrlInputs((prev) => prev.map((entry, i) => (i === index ? value : entry)));
+    if (urlError) setUrlError(null);
+  };
+
+  const handleAddUrlRow = () => {
+    setUrlInputs((prev) =>
+      prev.length >= MAX_WISHLIST_URLS ? prev : [...prev, '']
+    );
+  };
+
+  const handleRemoveUrlRow = (index: number) => {
+    setUrlInputs((prev) => {
+      if (prev.length <= 1) return [''];
+      return prev.filter((_, i) => i !== index);
+    });
+    if (urlError) setUrlError(null);
+  };
+
+  const handlePricePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pastedDigits = sanitizeWishlistPriceInput(
+      e.clipboardData.getData('text')
+    );
+    e.preventDefault();
+    if (!pastedDigits) return;
+    const input = e.currentTarget;
+    const start = input.selectionStart ?? price.length;
+    const end = input.selectionEnd ?? price.length;
+    const next = sanitizeWishlistPriceInput(
+      `${price.slice(0, start)}${pastedDigits}${price.slice(end)}`
+    );
+    setPrice(next);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedTitle = title.trim();
     if (!trimmedTitle) return;
 
-    const trimmedUrl = url.trim();
-    if (trimmedUrl) {
-      const candidate =
-        trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')
-          ? trimmedUrl
-          : `https://${trimmedUrl}`;
-      try {
-        const parsed = new URL(candidate);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          setUrlError('Разрешены только ссылки http:// и https://');
-          return;
-        }
-      } catch {
-        setUrlError('Введите корректную ссылку');
+    const normalizedUrls: string[] = [];
+    for (const rawEntry of urlInputs) {
+      const trimmed = rawEntry.trim();
+      if (!trimmed) continue;
+      const safeUrl = normalizeWishlistUrlCandidate(trimmed);
+      if (!safeUrl) {
+        setUrlError('Проверьте ссылки: разрешены только адреса сайтов http:// или https://');
         return;
+      }
+      if (!normalizedUrls.includes(safeUrl)) {
+        normalizedUrls.push(safeUrl);
       }
     }
 
@@ -82,8 +123,8 @@ export function WishlistItemFormSheet({
       id: editingItem?.id,
       title: trimmedTitle,
       priority,
-      url: trimmedUrl || undefined,
-      price: price.trim() || undefined,
+      urls: normalizedUrls,
+      price: normalizeWishlistPrice(price) ?? undefined,
       comment: comment.trim() || undefined,
     });
     onClose();
@@ -143,29 +184,60 @@ export function WishlistItemFormSheet({
         </div>
 
         <div>
-          <label
-            htmlFor="wishlist-item-url"
-            className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
-          >
-            Ссылка (необязательно)
-          </label>
-          <div className="relative">
-            <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id="wishlist-item-url"
-              type="text"
-              inputMode="url"
-              value={url}
-              onChange={(e) => {
-                setUrl(e.target.value);
-                if (urlError) setUrlError(null);
-              }}
-              placeholder="https://ozon.ru/..."
-              className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
-            />
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label
+              htmlFor="wishlist-item-url-0"
+              className="block text-xs font-semibold uppercase tracking-wider text-slate-500"
+            >
+              Ссылки (необязательно)
+            </label>
+            {urlInputs.length < MAX_WISHLIST_URLS && (
+              <button
+                type="button"
+                onClick={handleAddUrlRow}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Добавить ссылку</span>
+              </button>
+            )}
           </div>
+
+          <div className="space-y-2">
+            {urlInputs.map((value, index) => (
+              <div key={index} className="relative flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id={`wishlist-item-url-${index}`}
+                    type="text"
+                    inputMode="url"
+                    value={value}
+                    onChange={(e) => handleUrlChange(index, e.target.value)}
+                    placeholder={
+                      index === 0
+                        ? 'https://ozon.ru/...'
+                        : 'https://wildberries.ru/...'
+                    }
+                    className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+                  />
+                </div>
+                {(urlInputs.length > 1 || value.trim().length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveUrlRow(index)}
+                    aria-label="Удалить ссылку"
+                    className="p-2.5 rounded-xl bg-slate-100 text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
           {urlError && (
-            <p className="mt-1 text-xs text-rose-600">{urlError}</p>
+            <p className="mt-1.5 text-xs text-rose-600">{urlError}</p>
           )}
         </div>
 
@@ -174,18 +246,21 @@ export function WishlistItemFormSheet({
             htmlFor="wishlist-item-price"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
-            Примерная цена (необязательно)
+            Примерная цена, ₽ (необязательно)
           </label>
           <div className="relative">
             <Banknote className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               id="wishlist-item-price"
               type="text"
-              maxLength={60}
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={12}
               value={price}
-              onChange={(e) => setPrice(e.target.value)}
-              placeholder="Например: 3 500 ₽"
-              className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+              onChange={(e) => setPrice(sanitizeWishlistPriceInput(e.target.value))}
+              onPaste={handlePricePaste}
+              placeholder="Например: 3500"
+              className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all tabular-nums"
             />
           </div>
         </div>

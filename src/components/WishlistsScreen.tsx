@@ -4,8 +4,8 @@ import {
   Eye,
   EyeOff,
   Gift,
-  Pencil,
   Plus,
+  Settings,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -192,10 +192,10 @@ export function WishlistsScreen({
                     <button
                       type="button"
                       onClick={() => onEditWishlist(wishlist)}
-                      aria-label="Редактировать вишлист"
+                      aria-label="Настройки вишлиста"
                       className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                     >
-                      <Pencil className="w-4 h-4" />
+                      <Settings className="w-4 h-4" />
                     </button>
 
                     <button

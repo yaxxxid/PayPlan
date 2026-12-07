@@ -57,7 +57,7 @@ export function CreatePlanSheet({
     <BottomSheet
       isOpen={isOpen}
       onClose={onClose}
-      title={editingPlan ? 'Настроить план' : 'Новый план'}
+      title={editingPlan ? 'Настроить план' : 'Новый список'}
     >
       <form onSubmit={handleSubmit} className="space-y-5">
         <div>

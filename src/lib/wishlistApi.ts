@@ -7,7 +7,13 @@ import type {
   WishlistPriority,
   WishlistVisibilityMode,
 } from '../types';
-import { assertUuid, sanitizeHttpUrl } from './payplanApi';
+import { assertUuid } from './payplanApi';
+import {
+  normalizeWishlistPrice,
+  normalizeWishlistUrlCandidate,
+  parseWishlistUrls,
+  serializeWishlistUrls,
+} from '../utils/wishlist';
 
 export interface DbWishlistRow {
   id: string;
@@ -75,12 +81,14 @@ export function mapWishlistItemRow(row: DbWishlistItemRow): WishlistItem {
     ? (row.priority as WishlistPriority)
     : 'want';
   const isBooked = Boolean(row.booked_by_token);
+  const urls = parseWishlistUrls(row.url);
 
   return {
     id: row.id,
     wishlistId: row.wishlist_id,
     title: row.title,
-    url: sanitizeHttpUrl(row.url ?? '') ?? undefined,
+    url: urls[0],
+    urls,
     price: row.price?.trim() || undefined,
     comment: row.comment?.trim() || undefined,
     priority,
@@ -94,14 +102,13 @@ export function mapWishlistItemRow(row: DbWishlistItemRow): WishlistItem {
   };
 }
 
-function normalizeOptionalUrl(raw?: string | null): string | null {
-  const trimmed = (raw ?? '').trim();
-  if (!trimmed) return null;
-  const candidate =
-    trimmed.startsWith('http://') || trimmed.startsWith('https://')
-      ? trimmed
-      : `https://${trimmed}`;
-  return sanitizeHttpUrl(candidate);
+function validateAndSerializeItemUrls(rawUrls: readonly string[]): string | null {
+  for (const candidate of rawUrls) {
+    if (candidate.trim() && !normalizeWishlistUrlCandidate(candidate)) {
+      throw new Error('Укажите корректную ссылку (http:// или https://)');
+    }
+  }
+  return serializeWishlistUrls(rawUrls);
 }
 
 export async function fetchWishlistsData(
@@ -238,6 +245,7 @@ export async function createWishlistItemInDb(
     title: string;
     priority: WishlistPriority;
     url?: string;
+    urls?: string[];
     price?: string;
     comment?: string;
   }
@@ -249,10 +257,14 @@ export async function createWishlistItemInDb(
   const priority = VALID_WISHLIST_PRIORITIES.has(data.priority)
     ? data.priority
     : 'want';
-  const safeUrl = normalizeOptionalUrl(data.url);
-  if ((data.url ?? '').trim() && !safeUrl) {
-    throw new Error('Укажите корректную ссылку (http:// или https://)');
-  }
+  const rawUrls =
+    Array.isArray(data.urls)
+      ? data.urls
+      : data.url !== undefined
+      ? [data.url]
+      : [];
+  const serializedUrl = validateAndSerializeItemUrls(rawUrls);
+  const cleanPrice = normalizeWishlistPrice(data.price);
 
   const { data: row, error } = await client
     .from('wishlist_items')
@@ -260,8 +272,8 @@ export async function createWishlistItemInDb(
       wishlist_id: safeWishlistId,
       title,
       priority,
-      url: safeUrl,
-      price: data.price?.trim().slice(0, 60) || null,
+      url: serializedUrl,
+      price: cleanPrice,
       comment: data.comment?.trim().slice(0, 500) || null,
       is_received: false,
     })
@@ -279,6 +291,7 @@ export async function updateWishlistItemInDb(
     title: string;
     priority: WishlistPriority;
     url: string | null;
+    urls: string[] | null;
     price: string | null;
     comment: string | null;
     isReceived: boolean;
@@ -298,20 +311,15 @@ export async function updateWishlistItemInDb(
   ) {
     dbPatch.priority = patch.priority;
   }
-  if (patch.url !== undefined) {
-    const raw = (patch.url ?? '').trim();
-    if (!raw) {
-      dbPatch.url = null;
-    } else {
-      const safeUrl = normalizeOptionalUrl(raw);
-      if (!safeUrl) {
-        throw new Error('Укажите корректную ссылку (http:// или https://)');
-      }
-      dbPatch.url = safeUrl;
-    }
+  if (patch.urls !== undefined || patch.url !== undefined) {
+    const rawUrls =
+      patch.urls !== undefined
+        ? (patch.urls ?? [])
+        : [patch.url ?? ''];
+    dbPatch.url = validateAndSerializeItemUrls(rawUrls);
   }
   if (patch.price !== undefined) {
-    dbPatch.price = patch.price?.trim().slice(0, 60) || null;
+    dbPatch.price = normalizeWishlistPrice(patch.price);
   }
   if (patch.comment !== undefined) {
     dbPatch.comment = patch.comment?.trim().slice(0, 500) || null;
@@ -431,9 +439,23 @@ export async function fetchGuestWishlist(
     );
   }
 
+  const items = Array.isArray(data.items)
+    ? data.items.map((item) => {
+        const urls =
+          Array.isArray(item.urls) && item.urls.length > 0
+            ? item.urls
+            : parseWishlistUrls(item.url);
+        return {
+          ...item,
+          url: urls[0],
+          urls,
+        };
+      })
+    : [];
+
   return {
     wishlist: data.wishlist,
-    items: Array.isArray(data.items) ? data.items : [],
+    items,
   };
 }
 

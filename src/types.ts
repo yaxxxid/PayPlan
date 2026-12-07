@@ -119,6 +119,7 @@ export interface WishlistItem {
   wishlistId: string;
   title: string;
   url?: string;
+  urls: string[];
   price?: string;
   comment?: string;
   priority: WishlistPriority;
@@ -139,6 +140,7 @@ export interface GuestWishlistItem {
   id: string;
   title: string;
   url?: string;
+  urls: string[];
   price?: string;
   comment?: string;
   priority: WishlistPriority;

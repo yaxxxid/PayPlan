@@ -23,6 +23,7 @@ let vite;
 let authMod;
 let apiMod;
 let workerMod;
+let wishlistUtilsMod;
 
 before(async () => {
   vite = await createServer({
@@ -34,6 +35,7 @@ before(async () => {
   authMod = await vite.ssrLoadModule('/src/utils/auth.ts');
   apiMod = await vite.ssrLoadModule('/src/lib/payplanApi.ts');
   workerMod = await vite.ssrLoadModule('/worker/index.ts');
+  wishlistUtilsMod = await vite.ssrLoadModule('/src/utils/wishlist.ts');
 });
 
 after(async () => {
@@ -616,6 +618,85 @@ describe('Worker /api/wishlist/* Guest Access, Privacy, Priority Sort & Booking 
         testEnv
       );
       assert.equal(resUnbookForeign.status, 403);
+    });
+  });
+
+  test('GET /api/wishlist/:shareToken parses multi-URL JSON array with XSS filtering and wishlist utils handle numeric price', async () => {
+    assert.equal(wishlistUtilsMod.sanitizeWishlistPriceInput('5 000 ₽ abc!'), '5000');
+    assert.equal(wishlistUtilsMod.normalizeWishlistPrice('003500 руб'), '3500');
+    assert.equal(wishlistUtilsMod.normalizeWishlistPrice('000'), null);
+    assert.equal(wishlistUtilsMod.formatWishlistPrice('5000'), '5\u00a0000 ₽');
+    assert.equal(wishlistUtilsMod.formatWishlistPrice('12000 ₽'), '12\u00a0000 ₽');
+
+    const serialized = wishlistUtilsMod.serializeWishlistUrls([
+      'ozon.ru/item/1',
+      'https://wildberries.ru/catalog/2',
+      'ozon.ru/item/1',
+    ]);
+    assert.deepEqual(wishlistUtilsMod.parseWishlistUrls(serialized), [
+      'https://ozon.ru/item/1',
+      'https://wildberries.ru/catalog/2',
+    ]);
+    assert.equal(wishlistUtilsMod.normalizeWishlistUrlCandidate('javascript:alert(1)'), null);
+    assert.equal(
+      wishlistUtilsMod.formatWishlistLinkLabel('https://ozon.ru/1', 0, [
+        'https://ozon.ru/1',
+        'https://ozon.ru/2',
+      ]),
+      'ozon.ru (1)'
+    );
+
+    const shareToken = 'abcd1234efgh5678';
+    await withMockFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/rest/v1/wishlists')) {
+        return new Response(
+          JSON.stringify({
+            id: VALID_UUID_1,
+            title: 'Праздник',
+            description: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/wishlist_items')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: VALID_UUID_2,
+              title: 'Колонка',
+              url: JSON.stringify([
+                'javascript:alert(1)',
+                'https://ozon.ru/product/1',
+                'https://wildberries.ru/catalog/2',
+              ]),
+              price: '5000',
+              comment: null,
+              priority: 'want',
+              is_received: false,
+              booked_by_name: null,
+              booked_by_token: null,
+              booked_at: null,
+              created_at: '2026-12-01T09:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    }, async () => {
+      const res = await workerMod.default.fetch(
+        new Request(`https://app.test/api/wishlist/${shareToken}`, { method: 'GET' }),
+        testEnv
+      );
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.deepEqual(data.items[0].urls, [
+        'https://ozon.ru/product/1',
+        'https://wildberries.ru/catalog/2',
+      ]);
+      assert.equal(data.items[0].url, 'https://ozon.ru/product/1');
+      assert.equal(data.items[0].price, '5000');
     });
   });
 });

@@ -5,27 +5,25 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  Eye,
-  EyeOff,
   Gift,
   Pencil,
   Plus,
   RotateCcw,
+  Settings,
   Share2,
   Trash2,
-  Users,
 } from 'lucide-react';
-import {
-  WISHLIST_PRIORITY_META,
-  WISHLIST_VISIBILITY_META,
-} from '../constants';
+import { WISHLIST_PRIORITY_META } from '../constants';
 import type {
   Wishlist,
   WishlistItem,
   WishlistPriority,
-  WishlistVisibilityMode,
 } from '../types';
-import { extractDomain } from '../utils/storage';
+import {
+  formatWishlistLinkLabel,
+  formatWishlistPrice,
+  parseWishlistUrls,
+} from '../utils/wishlist';
 import { WishlistItemFormSheet } from './WishlistItemFormSheet';
 
 interface WishlistDetailScreenProps {
@@ -33,12 +31,11 @@ interface WishlistDetailScreenProps {
   items: WishlistItem[];
   onBack: () => void;
   onEditWishlist: (wishlist: Wishlist) => void;
-  onChangeVisibility: (mode: WishlistVisibilityMode) => void;
   onSaveItem: (data: {
     id?: string;
     title: string;
     priority: WishlistPriority;
-    url?: string;
+    urls: string[];
     price?: string;
     comment?: string;
   }) => void;
@@ -46,12 +43,6 @@ interface WishlistDetailScreenProps {
   onDeleteItem: (itemId: string) => void;
   onNotify: (message: string, tone?: 'info' | 'success') => void;
 }
-
-const VISIBILITY_OPTIONS: WishlistVisibilityMode[] = [
-  'surprise',
-  'status_only',
-  'full',
-];
 
 async function copyText(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -83,7 +74,6 @@ export function WishlistDetailScreen({
   items,
   onBack,
   onEditWishlist,
-  onChangeVisibility,
   onSaveItem,
   onToggleReceived,
   onDeleteItem,
@@ -135,10 +125,11 @@ export function WishlistDetailScreen({
             <button
               type="button"
               onClick={() => onEditWishlist(wishlist)}
-              aria-label="Редактировать вишлист"
-              className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+              aria-label="Настройки вишлиста"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs font-semibold transition-colors"
             >
-              <Pencil className="w-4 h-4" />
+              <Settings className="w-3.5 h-3.5" />
+              <span>Настройки</span>
             </button>
 
             <button
@@ -171,46 +162,6 @@ export function WishlistDetailScreen({
             )}
           </div>
         </div>
-
-        {/* Visibility Mode Switch */}
-        <div className="rounded-2xl bg-white border border-slate-200/80 p-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Видимость броней
-            </span>
-            <span className="text-[11px] text-slate-400 truncate">
-              {WISHLIST_VISIBILITY_META[wishlist.visibilityMode].description}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100">
-            {VISIBILITY_OPTIONS.map((mode) => {
-              const active = wishlist.visibilityMode === mode;
-              const meta = WISHLIST_VISIBILITY_META[mode];
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => onChangeVisibility(mode)}
-                  className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-all inline-flex items-center justify-center gap-1 ${
-                    active
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {mode === 'surprise' ? (
-                    <EyeOff className="w-3 h-3 shrink-0" />
-                  ) : mode === 'status_only' ? (
-                    <Eye className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <Users className="w-3 h-3 shrink-0" />
-                  )}
-                  <span className="truncate">{meta.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
       </header>
 
       <main className="flex-1 px-4 pt-4 space-y-3">
@@ -237,6 +188,11 @@ export function WishlistDetailScreen({
             const pMeta = WISHLIST_PRIORITY_META[item.priority];
             const showBookedStatus =
               wishlist.visibilityMode !== 'surprise' && item.isBooked;
+            const displayPrice = formatWishlistPrice(item.price);
+            const itemUrls =
+              item.urls && item.urls.length > 0
+                ? item.urls
+                : parseWishlistUrls(item.url);
 
             return (
               <div
@@ -255,9 +211,9 @@ export function WishlistDetailScreen({
                         {pMeta.label}
                       </span>
 
-                      {item.price && (
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
-                          {item.price}
+                      {displayPrice && (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 tabular-nums">
+                          {displayPrice}
                         </span>
                       )}
 
@@ -307,16 +263,23 @@ export function WishlistDetailScreen({
                 )}
 
                 <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
-                  {item.url ? (
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors max-w-[220px]"
-                    >
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                      <span className="truncate">{extractDomain(item.url)}</span>
-                    </a>
+                  {itemUrls.length > 0 ? (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {itemUrls.map((linkUrl, idx) => (
+                        <a
+                          key={`${linkUrl}-${idx}`}
+                          href={linkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors max-w-[220px]"
+                        >
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                          <span className="truncate">
+                            {formatWishlistLinkLabel(linkUrl, idx, itemUrls)}
+                          </span>
+                        </a>
+                      ))}
+                    </div>
                   ) : (
                     <span />
                   )}
@@ -324,7 +287,7 @@ export function WishlistDetailScreen({
                   <button
                     type="button"
                     onClick={() => onToggleReceived(item.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200/80 text-xs font-semibold active:scale-[0.98] transition-all"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200/80 text-xs font-semibold active:scale-[0.98] transition-all ml-auto"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>Получено</span>
@@ -353,21 +316,23 @@ export function WishlistDetailScreen({
 
             {receivedExpanded && (
               <div className="mt-2.5 space-y-2.5">
-                {receivedItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="bg-white/75 rounded-3xl p-4 border border-slate-200/70 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-slate-500 line-through break-words">
-                        {item.title}
-                      </p>
-                      {item.price && (
-                        <p className="text-xs text-slate-400 mt-0.5">
-                          {item.price}
+                {receivedItems.map((item) => {
+                  const displayPrice = formatWishlistPrice(item.price);
+                  return (
+                    <div
+                      key={item.id}
+                      className="bg-white/75 rounded-3xl p-4 border border-slate-200/70 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-slate-500 line-through break-words">
+                          {item.title}
                         </p>
-                      )}
-                    </div>
+                        {displayPrice && (
+                          <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                            {displayPrice}
+                          </p>
+                        )}
+                      </div>
 
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -390,7 +355,8 @@ export function WishlistDetailScreen({
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

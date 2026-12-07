@@ -1591,6 +1591,7 @@ export function App() {
   const handleSaveWishlist = async (data: {
     title: string;
     description?: string;
+    visibilityMode: WishlistVisibilityMode;
   }) => {
     if (!supabase || !session?.user) return;
 
@@ -1600,7 +1601,12 @@ export function App() {
       setWishlists((prev) =>
         prev.map((w) =>
           w.id === targetId
-            ? { ...w, title: data.title, description: data.description }
+            ? {
+                ...w,
+                title: data.title,
+                description: data.description,
+                visibilityMode: data.visibilityMode,
+              }
             : w
         )
       );
@@ -1612,12 +1618,13 @@ export function App() {
           {
             title: data.title,
             description: data.description ?? null,
+            visibilityMode: data.visibilityMode,
           }
         );
         setWishlists((prev) =>
           prev.map((w) => (w.id === targetId ? updated : w))
         );
-        showToast('Вишлист обновлён', 'success');
+        showToast('Настройки вишлиста сохранены', 'success');
       } catch (err) {
         console.error('[PayPlan] updateWishlist error:', err);
         setWishlists(prevSnapshot);
@@ -1630,6 +1637,7 @@ export function App() {
       const created = await createWishlistInDb(supabase, session.user.id, {
         title: data.title,
         description: data.description,
+        visibilityMode: data.visibilityMode,
       });
       setWishlists((prev) =>
         prev.some((w) => w.id === created.id) ? prev : [created, ...prev]
@@ -1668,33 +1676,11 @@ export function App() {
     }
   };
 
-  const handleChangeWishlistVisibility = async (
-    mode: WishlistVisibilityMode
-  ) => {
-    if (!supabase || !session?.user || !selectedWishlistId) return;
-    const prevSnapshot = wishlists;
-    setWishlists((prev) =>
-      prev.map((w) =>
-        w.id === selectedWishlistId ? { ...w, visibilityMode: mode } : w
-      )
-    );
-
-    try {
-      await updateWishlistInDb(supabase, selectedWishlistId, session.user.id, {
-        visibilityMode: mode,
-      });
-    } catch (err) {
-      console.error('[PayPlan] updateWishlistVisibility error:', err);
-      setWishlists(prevSnapshot);
-      showToast(formatSupabaseError(err, 'Не удалось изменить видимость'));
-    }
-  };
-
   const handleSaveWishlistItem = async (data: {
     id?: string;
     title: string;
     priority: WishlistPriority;
-    url?: string;
+    urls: string[];
     price?: string;
     comment?: string;
   }) => {
@@ -1710,7 +1696,8 @@ export function App() {
                 ...item,
                 title: data.title,
                 priority: data.priority,
-                url: data.url,
+                url: data.urls[0],
+                urls: data.urls,
                 price: data.price,
                 comment: data.comment,
               }
@@ -1722,7 +1709,7 @@ export function App() {
         const updated = await updateWishlistItemInDb(supabase, targetId, {
           title: data.title,
           priority: data.priority,
-          url: data.url ?? null,
+          urls: data.urls,
           price: data.price ?? null,
           comment: data.comment ?? null,
         });
@@ -1892,7 +1879,6 @@ export function App() {
               setEditingWishlist(wl);
               setIsWishlistSheetOpen(true);
             }}
-            onChangeVisibility={handleChangeWishlistVisibility}
             onSaveItem={handleSaveWishlistItem}
             onToggleReceived={handleToggleWishlistReceived}
             onDeleteItem={handleDeleteWishlistItem}

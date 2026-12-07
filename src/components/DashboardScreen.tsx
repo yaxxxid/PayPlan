@@ -402,7 +402,7 @@ export function DashboardScreen({
             className="pointer-events-auto w-full py-3.5 px-5 rounded-2xl bg-slate-900 text-white font-semibold text-base shadow-xl shadow-slate-900/20 hover:bg-slate-800 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
           >
             <Plus className="w-5 h-5" />
-            Новый план
+            Новый список
           </button>
         </div>
       </div>

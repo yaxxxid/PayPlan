@@ -22,7 +22,11 @@ import {
   unbookGuestWishlistItem,
 } from '../lib/wishlistApi';
 import type { GuestWishlist, GuestWishlistItem } from '../types';
-import { extractDomain } from '../utils/storage';
+import {
+  formatWishlistLinkLabel,
+  formatWishlistPrice,
+  parseWishlistUrls,
+} from '../utils/wishlist';
 
 interface GuestWishlistScreenProps {
   shareToken: string;
@@ -280,6 +284,11 @@ export function GuestWishlistScreen({
           sortedItems.map((item) => {
             const pMeta = WISHLIST_PRIORITY_META[item.priority];
             const isBusy = busyItemId === item.id;
+            const displayPrice = formatWishlistPrice(item.price);
+            const itemUrls =
+              item.urls && item.urls.length > 0
+                ? item.urls
+                : parseWishlistUrls(item.url);
 
             return (
               <div
@@ -301,9 +310,9 @@ export function GuestWishlistScreen({
                       {pMeta.label}
                     </span>
 
-                    {item.price && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
-                        {item.price}
+                    {displayPrice && (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 tabular-nums">
+                        {displayPrice}
                       </span>
                     )}
                   </div>
@@ -319,19 +328,22 @@ export function GuestWishlistScreen({
                   </p>
                 )}
 
-                {item.url && (
-                  <div>
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors max-w-full"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
-                        Открыть ссылку · {extractDomain(item.url)}
-                      </span>
-                    </a>
+                {itemUrls.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {itemUrls.map((linkUrl, idx) => (
+                      <a
+                        key={`${linkUrl}-${idx}`}
+                        href={linkUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors max-w-full"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          {formatWishlistLinkLabel(linkUrl, idx, itemUrls)}
+                        </span>
+                      </a>
+                    ))}
                   </div>
                 )}
 

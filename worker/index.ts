@@ -5,6 +5,7 @@ import {
   type VapidKeys,
 } from '@block65/webcrypto-web-push';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { parseWishlistUrls } from '../src/utils/wishlist';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -77,21 +78,6 @@ function parseSafeToken(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   return SAFE_SHARE_TOKEN_REGEX.test(trimmed) ? trimmed : null;
-}
-
-function sanitizeHttpUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 2048) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
-    return parsed.href;
-  } catch {
-    return null;
-  }
 }
 
 function decodePathSegment(segment: string): string | null {
@@ -1272,10 +1258,13 @@ export default {
                 ? row.priority
                 : 'want';
 
+            const urls = parseWishlistUrls(row.url);
+
             return {
               id: row.id,
               title: row.title,
-              url: sanitizeHttpUrl(row.url) ?? undefined,
+              url: urls[0] ?? undefined,
+              urls,
               price: row.price?.trim() || undefined,
               comment: row.comment?.trim() || undefined,
               priority,
