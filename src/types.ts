@@ -25,6 +25,15 @@ export interface ShareLink {
   createdAt: string;
 }
 
+export interface InvitePreview {
+  token: string;
+  listId: string | null;
+  listTitle: string;
+  role: ShareRole;
+  inviterName?: string;
+  alreadyMember: boolean;
+}
+
 export type PlanColor =
   | 'blue'
   | 'emerald'

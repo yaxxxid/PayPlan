@@ -8,6 +8,8 @@ import { CreatePlanSheet } from './components/CreatePlanSheet';
 import { CreateWishlistSheet } from './components/CreateWishlistSheet';
 import { DashboardScreen } from './components/DashboardScreen';
 import { GuestWishlistScreen } from './components/GuestWishlistScreen';
+import { InviteConfirmScreen } from './components/InviteConfirmScreen';
+import { PasswordRecoveryModal } from './components/PasswordRecoveryModal';
 import { PlanDetailScreen } from './components/PlanDetailScreen';
 import { ProfileSheet } from './components/ProfileSheet';
 import { ShareSheet } from './components/ShareSheet';
@@ -22,8 +24,10 @@ import {
   deleteItemInDb,
   deleteListInDb,
   enqueueItemNotificationInDb,
+  fetchInvitePreviewInDb,
   fetchListDetailsInDb,
   fetchWorkspaceData,
+  leaveListInDb,
   mapItemRow,
   mapListRow,
   sendPushNotification,
@@ -57,6 +61,7 @@ import {
   type PushToggleStatus,
 } from './utils/pushNotifications';
 import type {
+  InvitePreview,
   ItemLink,
   LargeStatus,
   ListMemberState,
@@ -177,6 +182,13 @@ export function App() {
 
   const [inviteProcessing, setInviteProcessing] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
+  const [pendingInvitePreview, setPendingInvitePreview] =
+    useState<InvitePreview | null>(null);
+  const [inviteActionBusy, setInviteActionBusy] = useState(false);
+  const [isPasswordRecoveryOpen, setIsPasswordRecoveryOpen] = useState(() =>
+    typeof window !== 'undefined' &&
+    window.location.hash.includes('type=recovery')
+  );
   const [hasPendingInvite, setHasPendingInvite] = useState<boolean>(() =>
     Boolean(getPendingInviteToken())
   );
@@ -427,14 +439,24 @@ export function App() {
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
       setSession(data.session ?? null);
+      if (
+        data.session &&
+        typeof window !== 'undefined' &&
+        window.location.hash.includes('type=recovery')
+      ) {
+        setIsPasswordRecoveryOpen(true);
+      }
       setAuthLoading(false);
     });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession);
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecoveryOpen(true);
+      }
       if (!nextSession) {
         setLists([]);
         setItems([]);
@@ -443,6 +465,8 @@ export function App() {
         setMembersByListId({});
         setSelectedListId(null);
         setIsShareSheetOpen(false);
+        setPendingInvitePreview(null);
+        setIsPasswordRecoveryOpen(false);
         setWishlists([]);
         setWishlistItems([]);
         setSelectedWishlistId(null);
@@ -471,24 +495,29 @@ export function App() {
         setInviteError(null);
 
         try {
-          const joinedListId = await acceptInviteInDb(client, pendingToken);
-          if (cancelled) return;
-          clearPendingInviteToken();
-          setHasPendingInvite(false);
-          const data = await fetchWorkspaceData(client, userId);
+          const [preview, data, wlData] = await Promise.all([
+            fetchInvitePreviewInDb(client, pendingToken),
+            fetchWorkspaceData(client, userId),
+            fetchWishlistsData(client, userId).catch(() => ({
+              wishlists: [] as Wishlist[],
+              wishlistItems: [] as WishlistItem[],
+            })),
+          ]);
           if (cancelled) return;
           setLists(data.lists);
           setItems(data.items);
           setRolesByListId(data.rolesByListId);
           setMemberCountsByListId(data.memberCountsByListId);
           setMembersByListId(data.membersByListId);
-          setSelectedListId(joinedListId);
-          showToast('Вы присоединились к плану', 'success');
+          setWishlists(wlData.wishlists);
+          setWishlistItems(wlData.wishlistItems);
+          setPendingInvitePreview(preview);
         } catch (err) {
-          console.error('[PayPlan] acceptInvite error:', err);
+          console.error('[PayPlan] fetchInvitePreview error:', err);
           if (!cancelled) {
             clearPendingInviteToken();
             setHasPendingInvite(false);
+            setPendingInvitePreview(null);
             setInviteError(
               'Ссылка-приглашение недействительна или была отключена владельцем.'
             );
@@ -1244,6 +1273,112 @@ export function App() {
     }
   };
 
+  const handleAcceptPendingInvite = async () => {
+    if (!supabase || !session?.user?.id || !pendingInvitePreview || inviteActionBusy) {
+      return;
+    }
+
+    if (pendingInvitePreview.alreadyMember && pendingInvitePreview.listId) {
+      clearPendingInviteToken();
+      setHasPendingInvite(false);
+      const targetListId = pendingInvitePreview.listId;
+      setPendingInvitePreview(null);
+      setActiveSection('shopping');
+      setSelectedListId(targetListId);
+      return;
+    }
+
+    setInviteActionBusy(true);
+    try {
+      const joinedListId = await acceptInviteInDb(
+        supabase,
+        pendingInvitePreview.token
+      );
+      clearPendingInviteToken();
+      setHasPendingInvite(false);
+      setPendingInvitePreview(null);
+
+      const data = await fetchWorkspaceData(supabase, session.user.id);
+      setLists(data.lists);
+      setItems(data.items);
+      setRolesByListId(data.rolesByListId);
+      setMemberCountsByListId(data.memberCountsByListId);
+      setMembersByListId(data.membersByListId);
+      setActiveSection('shopping');
+      setSelectedListId(joinedListId);
+      showToast('Вы присоединились к плану', 'success');
+    } catch (err) {
+      console.error('[PayPlan] acceptInvite error:', err);
+      clearPendingInviteToken();
+      setHasPendingInvite(false);
+      setPendingInvitePreview(null);
+      setInviteError(
+        'Ссылка-приглашение недействительна или была отключена владельцем.'
+      );
+    } finally {
+      setInviteActionBusy(false);
+    }
+  };
+
+  const handleDeclinePendingInvite = () => {
+    const wasMember = Boolean(pendingInvitePreview?.alreadyMember);
+    clearPendingInviteToken();
+    setHasPendingInvite(false);
+    setPendingInvitePreview(null);
+    if (!wasMember) {
+      showToast('Приглашение отклонено');
+    }
+  };
+
+  const handleLeavePlan = async (listId: string) => {
+    if (!supabase || !session?.user?.id) return;
+    if ((rolesByListId[listId] ?? 'owner') === 'owner') return;
+
+    const target = lists.find((l) => l.id === listId);
+    const prevLists = lists;
+    const prevItems = items;
+    const prevRoles = rolesByListId;
+    const prevCounts = memberCountsByListId;
+    const prevMembers = membersByListId;
+
+    setLists((prev) => prev.filter((l) => l.id !== listId));
+    setItems((prev) => prev.filter((i) => i.listId !== listId));
+    setRolesByListId((prev) => {
+      const next = { ...prev };
+      delete next[listId];
+      return next;
+    });
+    setMemberCountsByListId((prev) => {
+      const next = { ...prev };
+      delete next[listId];
+      return next;
+    });
+    setMembersByListId((prev) => {
+      const next = { ...prev };
+      delete next[listId];
+      return next;
+    });
+    setIsShareSheetOpen(false);
+    if (selectedListId === listId) {
+      setSelectedListId(null);
+    }
+
+    try {
+      await leaveListInDb(supabase, listId, session.user.id);
+      showToast(
+        target ? `Вы вышли из списка «${target.title}»` : 'Вы вышли из списка'
+      );
+    } catch (err) {
+      console.error('[PayPlan] leaveList error:', err);
+      setLists(prevLists);
+      setItems(prevItems);
+      setRolesByListId(prevRoles);
+      setMemberCountsByListId(prevCounts);
+      setMembersByListId(prevMembers);
+      showToast(formatSupabaseError(err, 'Не удалось выйти из списка'));
+    }
+  };
+
   const handleToggleBought = async (itemId: string) => {
     if (!supabase) return;
     const target = items.find((i) => i.id === itemId);
@@ -1694,6 +1829,13 @@ export function App() {
           </div>
         ) : !session ? (
           <AuthScreen inviteNotice={hasPendingInvite} />
+        ) : pendingInvitePreview ? (
+          <InviteConfirmScreen
+            preview={pendingInvitePreview}
+            busy={inviteActionBusy}
+            onAccept={handleAcceptPendingInvite}
+            onDecline={handleDeclinePendingInvite}
+          />
         ) : inviteError ? (
           <div className="min-h-dvh flex items-center justify-center px-5 py-10">
             <div className="w-full max-w-sm bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-4 text-center">
@@ -1801,6 +1943,7 @@ export function App() {
             onTogglePin={handleTogglePin}
             onToggleArchive={handleToggleArchive}
             onDeletePlan={handleDeletePlan}
+            onLeavePlan={handleLeavePlan}
             onEditProfile={() => setIsProfileSheetOpen(true)}
             onSignOut={handleSignOut}
           />
@@ -1837,6 +1980,26 @@ export function App() {
           membersVersion={membersVersion}
           onNotify={showToast}
           onMembersChanged={handleMembersChanged}
+          onLeaveList={handleLeavePlan}
+        />
+      )}
+
+      {session && (
+        <PasswordRecoveryModal
+          isOpen={isPasswordRecoveryOpen}
+          onSuccess={() => {
+            setIsPasswordRecoveryOpen(false);
+            if (window.location.hash.includes('type=recovery')) {
+              window.history.replaceState({}, '', window.location.pathname || '/');
+            }
+            showToast('Пароль успешно обновлён', 'success');
+          }}
+          onCancel={() => {
+            setIsPasswordRecoveryOpen(false);
+            if (window.location.hash.includes('type=recovery')) {
+              window.history.replaceState({}, '', window.location.pathname || '/');
+            }
+          }}
         />
       )}
 

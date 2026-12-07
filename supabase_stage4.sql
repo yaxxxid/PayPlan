@@ -84,11 +84,66 @@ begin
 end;
 $$;
 
+-- 2b. Предпросмотр приглашения до добавления в список
+create or replace function public.get_invite_preview(invite_token text)
+returns table (
+  list_id uuid,
+  list_title text,
+  role text,
+  inviter_name text,
+  already_member boolean
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid;
+  v_clean_token text;
+begin
+  v_user_id := auth.uid();
+  if v_user_id is null then
+    raise exception 'Authentication required';
+  end if;
+
+  v_clean_token := pg_catalog.btrim(coalesce(invite_token, ''));
+  if v_clean_token !~ '^[a-zA-Z0-9_-]{8,128}$' then
+    raise exception 'Invite link is invalid or inactive';
+  end if;
+
+  return query
+  select
+    sl.list_id,
+    l.title::text as list_title,
+    sl.role::text,
+    coalesce(
+      nullif(pg_catalog.btrim(coalesce(u.raw_user_meta_data ->> 'display_name', '')), ''),
+      nullif(pg_catalog.btrim(coalesce(u.raw_user_meta_data ->> 'username', '')), ''),
+      nullif(pg_catalog.split_part(coalesce(u.email, ''), '@', 1), '')
+    )::text as inviter_name,
+    exists (
+      select 1
+      from public.list_members lm
+      where lm.list_id = sl.list_id
+        and lm.user_id = v_user_id
+    ) as already_member
+  from public.share_links sl
+  join public.lists l on l.id = sl.list_id
+  left join auth.users u on u.id = l.owner_id
+  where sl.token = v_clean_token
+    and sl.is_active = true
+  limit 1;
+end;
+$$;
+
 -- 3. Права на выполнение RPC-функций и Realtime для lists, items и list_members
 revoke all on function public.accept_invite(text) from public, anon;
 revoke all on function public.get_list_members_with_email(uuid) from public, anon;
+revoke all on function public.get_invite_preview(text) from public, anon;
 grant execute on function public.accept_invite(text) to authenticated;
 grant execute on function public.get_list_members_with_email(uuid) to authenticated;
+grant execute on function public.get_invite_preview(text) to authenticated;
 
 alter table public.lists replica identity full;
 alter table public.items replica identity full;

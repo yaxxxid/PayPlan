@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
+  InvitePreview,
   ItemLink,
   LargeStatus,
   ListMemberInfo,
@@ -626,6 +627,83 @@ export async function removeMemberInDb(
     .eq('user_id', safeUserId);
 
   if (error) throw error;
+}
+
+export async function leaveListInDb(
+  client: SupabaseClient,
+  listId: string,
+  userId: string
+): Promise<void> {
+  const safeListId = assertUuid(listId, 'listId');
+  const safeUserId = assertUuid(userId, 'userId');
+  const { data, error } = await client
+    .from('list_members')
+    .delete()
+    .eq('list_id', safeListId)
+    .eq('user_id', safeUserId)
+    .neq('role', 'owner')
+    .select('list_id');
+
+  if (error) throw error;
+  if (!data || data.length === 0) {
+    throw new Error(
+      'Не удалось выйти из списка. Проверьте права или RLS-политику list_members_delete_self в Supabase.'
+    );
+  }
+}
+
+export async function fetchInvitePreviewInDb(
+  client: SupabaseClient,
+  inviteToken: string
+): Promise<InvitePreview> {
+  const safeToken = sanitizeInviteToken(inviteToken);
+  const { data, error } = await client.rpc('get_invite_preview', {
+    invite_token: safeToken,
+  });
+
+  if (error) {
+    const code =
+      typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : '';
+    if (code === 'PGRST202' || code === '42883') {
+      // Fallback if get_invite_preview RPC hasn't been deployed yet
+      return {
+        token: safeToken,
+        listId: null,
+        listTitle: 'Общий список покупок',
+        role: 'editor',
+        inviterName: undefined,
+        alreadyMember: false,
+      };
+    }
+    throw error;
+  }
+
+  const row = Array.isArray(data)
+    ? (data[0] as
+        | {
+            list_id?: string;
+            list_title?: string;
+            role?: string;
+            inviter_name?: string | null;
+            already_member?: boolean;
+          }
+        | undefined)
+    : undefined;
+
+  if (!row || !row.list_id) {
+    throw new Error('Invite link is invalid or inactive');
+  }
+
+  return {
+    token: safeToken,
+    listId: row.list_id,
+    listTitle: row.list_title?.trim() || 'Общий список покупок',
+    role: row.role === 'viewer' ? 'viewer' : 'editor',
+    inviterName: row.inviter_name?.trim() || undefined,
+    alreadyMember: Boolean(row.already_member),
+  };
 }
 
 export async function acceptInviteInDb(

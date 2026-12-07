@@ -7,6 +7,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  LogOut,
   Pencil,
   RefreshCw,
   Trash2,
@@ -38,6 +39,7 @@ interface ShareSheetProps {
   membersVersion?: number;
   onNotify: (message: string, tone?: 'info' | 'success') => void;
   onMembersChanged: (listId: string, count: number) => void;
+  onLeaveList?: (listId: string) => Promise<void> | void;
 }
 
 const ROLE_LABELS: Record<ListRole, string> = {
@@ -65,6 +67,7 @@ export function ShareSheet({
   membersVersion = 0,
   onNotify,
   onMembersChanged,
+  onLeaveList,
 }: ShareSheetProps) {
   const isOwner = userRole === 'owner';
 
@@ -74,6 +77,7 @@ export function ShareSheet({
   const [members, setMembers] = useState<ListMemberInfo[]>([]);
   const [activeLink, setActiveLink] = useState<ShareLink | null>(null);
   const [copied, setCopied] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!supabase) return;
@@ -106,6 +110,7 @@ export function ShareSheet({
   useEffect(() => {
     if (!isOpen) {
       setCopied(false);
+      setConfirmLeave(false);
       return;
     }
     loadData();
@@ -475,6 +480,60 @@ export function ShareSheet({
               </div>
             )}
           </div>
+
+          {/* Invited Member: Leave List */}
+          {!isOwner && onLeaveList && (
+            <div className="pt-3 border-t border-slate-100">
+              {confirmLeave ? (
+                <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 space-y-2.5">
+                  <p className="text-xs text-rose-800 leading-relaxed font-medium">
+                    Выйти из списка «{plan.title}»? Список исчезнет только у
+                    вас, а у владельца сохранится.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => setConfirmLeave(false)}
+                      className="py-2 px-3 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors"
+                    >
+                      Отмена
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={async () => {
+                        setBusyAction(true);
+                        try {
+                          await onLeaveList(plan.id);
+                        } finally {
+                          setBusyAction(false);
+                        }
+                      }}
+                      className="py-2 px-3 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 disabled:opacity-60"
+                    >
+                      {busyAction ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <LogOut className="w-3.5 h-3.5" />
+                      )}
+                      <span>Да, выйти</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => setConfirmLeave(true)}
+                  className="w-full py-3 px-4 rounded-2xl border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100/80 text-sm font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Выйти из списка</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </BottomSheet>

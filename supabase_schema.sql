@@ -175,6 +175,11 @@ create policy "list_members_delete_owner"
   on public.list_members for delete
   using (public.get_list_role(list_id) = 'owner');
 
+drop policy if exists "list_members_delete_self" on public.list_members;
+create policy "list_members_delete_self"
+  on public.list_members for delete
+  using (user_id = auth.uid() and role <> 'owner');
+
 -- Политики для share_links
 drop policy if exists "share_links_select_owner" on public.share_links;
 create policy "share_links_select_owner"

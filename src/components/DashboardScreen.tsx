@@ -4,6 +4,7 @@ import {
   ArchiveRestore,
   ChevronRight,
   Flame,
+  LogOut,
   Pencil,
   Pin,
   Plus,
@@ -37,6 +38,7 @@ interface DashboardScreenProps {
   onTogglePin: (listId: string) => void;
   onToggleArchive: (listId: string) => void;
   onDeletePlan: (listId: string) => void;
+  onLeavePlan?: (listId: string) => void;
   onEditProfile: () => void;
   onSignOut: () => void;
 }
@@ -60,6 +62,7 @@ export function DashboardScreen({
   onTogglePin,
   onToggleArchive,
   onDeletePlan,
+  onLeavePlan,
   onEditProfile,
   onSignOut,
 }: DashboardScreenProps) {
@@ -278,8 +281,8 @@ export function DashboardScreen({
                     </div>
                   </div>
 
-                  {/* Quick card actions (owner only) */}
-                  {isOwner && (
+                  {/* Quick card actions */}
+                  {isOwner ? (
                     <div
                       className="flex items-center gap-1 shrink-0"
                       onClick={(e) => e.stopPropagation()}
@@ -338,7 +341,30 @@ export function DashboardScreen({
                         </button>
                       )}
                     </div>
-                  )}
+                  ) : onLeavePlan ? (
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Выйти из списка «${list.title}»? У владельца он сохранится.`
+                            )
+                          ) {
+                            onLeavePlan(list.id);
+                          }
+                        }}
+                        title="Выйти из списка"
+                        aria-label="Выйти из списка"
+                        className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                      >
+                        <LogOut className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
                 {/* Progress row */}

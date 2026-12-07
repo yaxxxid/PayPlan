@@ -3,20 +3,159 @@ import type { User } from '@supabase/supabase-js';
 export const SYNTHETIC_DOMAIN = 'payplan.app';
 const CYRILLIC_REGEX = /[а-яА-ЯёЁ]/;
 const LOGIN_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]{1,30}[a-zA-Z0-9])?$/;
+const STRICT_USERNAME_CHARS_REGEX =
+  /^[\p{L}\p{N}](?:[\p{L}\p{N}._-]{1,18}[\p{L}\p{N}])$/u;
+const STRICT_EMAIL_REGEX =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const PRIMITIVE_PASSWORDS = new Set([
+  '12345678',
+  '123456789',
+  '1234567890',
+  '01234567',
+  '87654321',
+  '987654321',
+  '00000000',
+  '11111111',
+  '22222222',
+  'qwerty12',
+  'qwerty123',
+  'qwerty1234',
+  'qwertyui',
+  'qwertyuiop',
+  'asdfgh12',
+  'asdfghjk',
+  'zxcvbn12',
+  'zxcvbnm1',
+  'password',
+  'password1',
+  'password12',
+  'password123',
+  'pass1234',
+  'passw0rd',
+  'p@ssword1',
+  'admin123',
+  'admin1234',
+  'welcome1',
+  'letmein1',
+  'abc12345',
+  'abcd1234',
+  '1q2w3e4r',
+  '1qaz2wsx',
+  'q1w2e3r4',
+  'iloveyou1',
+  'test1234',
+  'user1234',
+  'йцукен123',
+  'пароль12',
+  'пароль123',
+  'привет123',
+]);
+
+export function validateEmail(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return 'Введите Email';
+  if (/\s/.test(value)) {
+    return 'Email не должен содержать пробелы';
+  }
+  if (CYRILLIC_REGEX.test(value)) {
+    return 'Email должен быть указан латиницей';
+  }
+  if (
+    value.length > 254 ||
+    value.includes('..') ||
+    !STRICT_EMAIL_REGEX.test(value)
+  ) {
+    return 'Введите корректный Email (например: name@example.com)';
+  }
+  return null;
+}
+
+export function validateStrictUsername(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return 'Введите логин или имя';
+  if (/\s/.test(value)) {
+    return 'Логин/имя не должно содержать пробелы';
+  }
+  if (value.length < 3 || value.length > 20) {
+    return 'Логин/имя должно быть от 3 до 20 символов';
+  }
+  if (value.includes('..') || !STRICT_USERNAME_CHARS_REGEX.test(value)) {
+    return 'Допустимы буквы, цифры и символы «_», «-», «.» (без двух точек подряд и спецсимволов по краям)';
+  }
+  if (
+    /(.)\1{2,}/iu.test(value) ||
+    new Set(value.toLowerCase()).size < 2
+  ) {
+    return 'Нельзя использовать повторяющиеся символы вроде «hhh», «aaa» или «111»';
+  }
+  return null;
+}
+
+export interface PasswordStrengthChecks {
+  minLength: boolean;
+  hasLetter: boolean;
+  hasDigit: boolean;
+  notPrimitive: boolean;
+}
+
+export function getPasswordChecks(password: string): PasswordStrengthChecks {
+  const lower = password.trim().toLowerCase();
+  const minLength = password.length >= 8;
+  const hasLetter = /[a-zA-Zа-яА-ЯёЁ]/.test(password);
+  const hasDigit = /\d/.test(password);
+
+  const hasLongRepeat = /(.)\1{4,}/.test(lower);
+  const tooFewUniqueChars =
+    lower.length >= 8 && new Set(lower).size < 3;
+  const hasSequentialDigits =
+    /(?:012345|123456|234567|345678|456789|987654|876543|765432|654321|543210)/.test(
+      lower
+    );
+
+  const notPrimitive =
+    Boolean(lower) &&
+    !PRIMITIVE_PASSWORDS.has(lower) &&
+    !hasLongRepeat &&
+    !tooFewUniqueChars &&
+    !hasSequentialDigits;
+
+  return {
+    minLength,
+    hasLetter,
+    hasDigit,
+    notPrimitive,
+  };
+}
+
+export function validateStrongPassword(password: string): string | null {
+  if (!password) return 'Введите пароль';
+  const checks = getPasswordChecks(password);
+  if (!checks.minLength) {
+    return 'Пароль должен содержать минимум 8 символов';
+  }
+  if (!checks.hasLetter || !checks.hasDigit) {
+    return 'Пароль должен содержать и буквы, и цифры';
+  }
+  if (!checks.notPrimitive) {
+    return 'Слишком простой пароль (избегайте «12345678», «qwerty123», «password» и повторов)';
+  }
+  return null;
+}
 
 export function validateLogin(raw: string): string | null {
   const value = raw.trim();
-  if (!value) return 'Введите логин';
+  if (!value) return 'Введите Email или логин';
   if (CYRILLIC_REGEX.test(value)) {
     return 'Кириллица в логине запрещена. Используйте латинские буквы и цифры.';
   }
-  if (value.includes(' ')) {
+  if (/\s/.test(value)) {
     return 'Логин не должен содержать пробелы';
   }
   if (value.includes('@')) {
     if (!EMAIL_REGEX.test(value)) {
-      return 'Введите корректный логин или email без пробелов и кириллицы';
+      return 'Введите корректный Email без пробелов и кириллицы';
     }
     return null;
   }
@@ -66,10 +205,10 @@ export function translateAuthError(message: string): string {
     lower.includes('already been registered') ||
     lower.includes('email address already')
   ) {
-    return 'Этот логин уже занят';
+    return 'Аккаунт с таким Email уже зарегистрирован';
   }
   if (lower.includes('password should be at least')) {
-    return 'Пароль должен содержать минимум 6 символов';
+    return 'Пароль должен содержать минимум 8 символов';
   }
   if (lower.includes('new password should be different')) {
     return 'Новый пароль должен отличаться от текущего';

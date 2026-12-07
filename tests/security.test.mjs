@@ -130,6 +130,41 @@ describe('Auth Input Validation (SQLi payloads rejected)', () => {
     assert.equal(authMod.validateLogin('alex_home'), null);
     assert.equal(authMod.validateLogin('alex@example.com'), null);
   });
+
+  test('validateEmail enforces valid non-cyrillic email format', () => {
+    assert.equal(authMod.validateEmail('user@example.com'), null);
+    assert.equal(authMod.validateEmail('name.tag+1@sub.domain.ru'), null);
+    assert.notEqual(authMod.validateEmail(''), null);
+    assert.notEqual(authMod.validateEmail('not-an-email'), null);
+    assert.notEqual(authMod.validateEmail('user@domain'), null);
+    assert.notEqual(authMod.validateEmail('пользователь@mail.ru'), null);
+    assert.notEqual(authMod.validateEmail('a..b@mail.ru'), null);
+  });
+
+  test('validateStrictUsername enforces 3-20 chars, no spaces, no repeated-char spam', () => {
+    assert.equal(authMod.validateStrictUsername('alex_home'), null);
+    assert.equal(authMod.validateStrictUsername('Данил'), null);
+    assert.notEqual(authMod.validateStrictUsername('ab'), null);
+    assert.notEqual(authMod.validateStrictUsername('a'.repeat(21)), null);
+    assert.notEqual(authMod.validateStrictUsername('alex home'), null);
+    assert.notEqual(authMod.validateStrictUsername('hhh'), null);
+    assert.notEqual(authMod.validateStrictUsername('aaa'), null);
+    assert.notEqual(authMod.validateStrictUsername('111'), null);
+    assert.notEqual(authMod.validateStrictUsername('test111'), null);
+  });
+
+  test('validateStrongPassword enforces >=8 chars, letters+digits, and bans primitive passwords', () => {
+    assert.notEqual(authMod.validateStrongPassword('Abc1234'), null);
+    assert.notEqual(authMod.validateStrongPassword('abcdefgh'), null);
+    assert.notEqual(authMod.validateStrongPassword('123456789'), null);
+    assert.notEqual(authMod.validateStrongPassword('12345678'), null);
+    assert.notEqual(authMod.validateStrongPassword('qwerty123'), null);
+    assert.notEqual(authMod.validateStrongPassword('Password123'), null);
+    assert.notEqual(authMod.validateStrongPassword('password'), null);
+    assert.notEqual(authMod.validateStrongPassword('aaaaa111'), null);
+    assert.equal(authMod.validateStrongPassword('Summer94Buy'), null);
+    assert.equal(authMod.validateStrongPassword('MyPlan#2026'), null);
+  });
 });
 
 describe('payplanApi Input Validation & Query Safety', () => {
@@ -647,5 +682,77 @@ describe('Digest Time Parsing & Push Token Refresh Regressions', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe('Invite Preview & Leaving Shared List', () => {
+  test('fetchInvitePreviewInDb rejects invalid tokens and returns graceful fallback on PGRST202', async () => {
+    await assert.rejects(
+      () => apiMod.fetchInvitePreviewInDb({ rpc: async () => ({}) }, "' OR 1=1"),
+      /Invite link is invalid/
+    );
+
+    const preview = await apiMod.fetchInvitePreviewInDb(
+      {
+        rpc: async () => ({
+          data: null,
+          error: { code: 'PGRST202', message: 'not found' },
+        }),
+      },
+      'abcd1234efgh5678'
+    );
+    assert.equal(preview.token, 'abcd1234efgh5678');
+    assert.equal(preview.listTitle, 'Общий список покупок');
+    assert.equal(preview.alreadyMember, false);
+  });
+
+  test('leaveListInDb deletes non-owner membership row and throws when 0 rows removed', async () => {
+    const calls = [];
+    const okClient = {
+      from(table) {
+        assert.equal(table, 'list_members');
+        return {
+          delete() {
+            return {
+              eq(col, val) {
+                calls.push([col, val]);
+                return this;
+              },
+              neq(col, val) {
+                calls.push([col, val]);
+                return this;
+              },
+              select: async () => ({ data: [{ list_id: VALID_UUID_1 }], error: null }),
+            };
+          },
+        };
+      },
+    };
+
+    await apiMod.leaveListInDb(okClient, VALID_UUID_1, VALID_UUID_2);
+    assert.deepEqual(calls, [
+      ['list_id', VALID_UUID_1],
+      ['user_id', VALID_UUID_2],
+      ['role', 'owner'],
+    ]);
+
+    const blockedClient = {
+      from() {
+        return {
+          delete() {
+            return {
+              eq() { return this; },
+              neq() { return this; },
+              select: async () => ({ data: [], error: null }),
+            };
+          },
+        };
+      },
+    };
+
+    await assert.rejects(
+      () => apiMod.leaveListInDb(blockedClient, VALID_UUID_1, VALID_UUID_2),
+      /list_members_delete_self/
+    );
   });
 });
