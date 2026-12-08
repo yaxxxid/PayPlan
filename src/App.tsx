@@ -2113,8 +2113,6 @@ export function App() {
             activeTab={wishlistsTab}
             onTabChange={setWishlistsTab}
             shoppingCount={lists.filter((l) => !l.isArchived).length}
-            userDisplayName={extractDisplayName(session.user)}
-            userLogin={extractUserLogin(session.user)}
             isLoading={wishlistsLoading}
             pushStatus={pushStatus}
             pushBusy={pushBusy}
@@ -2143,8 +2141,6 @@ export function App() {
             onSelectSection={handleSelectSection}
             rolesByListId={rolesByListId}
             memberCountsByListId={memberCountsByListId}
-            userDisplayName={extractDisplayName(session.user)}
-            userLogin={extractUserLogin(session.user)}
             isLoading={dataLoading}
             pushStatus={pushStatus}
             pushBusy={pushBusy}

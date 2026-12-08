@@ -26,8 +26,6 @@ interface WishlistsScreenProps {
   activeTab: WishlistsTab;
   onTabChange: (tab: WishlistsTab) => void;
   shoppingCount: number;
-  userDisplayName?: string;
-  userLogin?: string;
   isLoading?: boolean;
   pushStatus: PushToggleStatus;
   pushBusy?: boolean;
@@ -50,8 +48,6 @@ export function WishlistsScreen({
   activeTab,
   onTabChange,
   shoppingCount,
-  userDisplayName,
-  userLogin,
   isLoading = false,
   pushStatus,
   pushBusy = false,
@@ -90,8 +86,6 @@ export function WishlistsScreen({
         onSelectSection={onSelectSection}
         shoppingCount={shoppingCount}
         wishlistsCount={wishlists.length + savedWishlists.length}
-        userDisplayName={userDisplayName}
-        userLogin={userLogin}
         pushStatus={pushStatus}
         pushBusy={pushBusy}
         onTogglePush={onTogglePush}
@@ -112,7 +106,7 @@ export function WishlistsScreen({
             }`}
           >
             <Gift className="w-3.5 h-3.5 shrink-0" />
-            <span>Мои вишлисты ({wishlists.length})</span>
+            <span>Мои ({wishlists.length})</span>
           </button>
 
           <button
@@ -125,7 +119,7 @@ export function WishlistsScreen({
             }`}
           >
             <Bookmark className="w-3.5 h-3.5 shrink-0" />
-            <span>Вишлисты друзей ({savedWishlists.length})</span>
+            <span>Друзей ({savedWishlists.length})</span>
           </button>
         </div>
 

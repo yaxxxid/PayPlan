@@ -693,9 +693,15 @@ export function GuestWishlistScreen({
               его в браузере для следующих подарков.
             </p>
 
-            <form onSubmit={handleNameSubmit} className="space-y-4">
+            <form autoComplete="off" onSubmit={handleNameSubmit} className="space-y-4">
               <input
+                id="gift-signer-name"
+                name="gift-signer-name"
                 type="text"
+                autoComplete="off"
+                autoCorrect="on"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 autoFocus
                 required
                 maxLength={80}

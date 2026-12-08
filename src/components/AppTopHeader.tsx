@@ -6,7 +6,6 @@ import {
   Gift,
   Loader2,
   LogOut,
-  Pencil,
   ShoppingBag,
   User,
 } from 'lucide-react';
@@ -19,8 +18,6 @@ interface AppTopHeaderProps {
   onSelectSection: (section: AppSection) => void;
   shoppingCount: number;
   wishlistsCount: number;
-  userDisplayName?: string;
-  userLogin?: string;
   pushStatus: PushToggleStatus;
   pushBusy?: boolean;
   onTogglePush: () => void;
@@ -34,8 +31,6 @@ export function AppTopHeader({
   onSelectSection,
   shoppingCount,
   wishlistsCount,
-  userDisplayName,
-  userLogin,
   pushStatus,
   pushBusy = false,
   onTogglePush,
@@ -43,37 +38,20 @@ export function AppTopHeader({
   onSignOut,
   children,
 }: AppTopHeaderProps) {
-  const cleanLogin = userLogin?.replace(/@payplan\.app$/i, '').trim();
-  const cleanDisplayName = userDisplayName?.trim();
-  const headerPrimaryName = cleanDisplayName || cleanLogin;
-
   return (
     <header className="sticky top-0 z-20 bg-slate-50/90 backdrop-blur-md border-b border-slate-200/70 px-4 pt-5 pb-3.5 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="w-7 h-7 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
-              {activeSection === 'wishlists' ? (
-                <Gift className="w-4 h-4" />
-              ) : (
-                <ShoppingBag className="w-4 h-4" />
-              )}
-            </span>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">
-              Незабудь
-            </h1>
-          </div>
-          <button
-            type="button"
-            onClick={onEditProfile}
-            title="Редактировать профиль"
-            className="mt-1 -ml-1.5 px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1.5 text-xs text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 active:bg-slate-200 transition-colors max-w-full"
-          >
-            <span className="truncate font-medium">
-              {headerPrimaryName || 'Совместный планировщик покупок'}
-            </span>
-            <Pencil className="w-3 h-3 text-slate-400 shrink-0" />
-          </button>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-7 h-7 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+            {activeSection === 'wishlists' ? (
+              <Gift className="w-4 h-4" />
+            ) : (
+              <ShoppingBag className="w-4 h-4" />
+            )}
+          </span>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 truncate">
+            Незабудь
+          </h1>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

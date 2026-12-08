@@ -59,17 +59,22 @@ export function CreatePlanSheet({
       onClose={onClose}
       title={editingPlan ? 'Настроить список' : 'Новый список'}
     >
-      <form onSubmit={handleSubmit} className="space-y-5">
+      <form autoComplete="off" onSubmit={handleSubmit} className="space-y-5">
         <div>
           <label
-            htmlFor="plan-title"
+            htmlFor="list-title-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Название списка
           </label>
           <input
-            id="plan-title"
+            id="list-title-input"
+            name="list-title-input"
             type="text"
+            autoComplete="off"
+            autoCorrect="on"
+            data-lpignore="true"
+            data-1p-ignore="true"
             autoFocus
             value={title}
             onChange={(e) => setTitle(e.target.value)}

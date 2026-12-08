@@ -150,18 +150,23 @@ export function ItemFormSheet({
       onClose={onClose}
       title={editingItem ? 'Редактировать покупку' : 'Новая покупка'}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form autoComplete="off" onSubmit={handleSubmit} className="space-y-4">
         {/* Title */}
         <div>
           <label
-            htmlFor="item-title"
+            htmlFor="item-title-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Что нужно купить
           </label>
           <input
-            id="item-title"
+            id="item-title-input"
+            name="item-title-input"
             type="text"
+            autoComplete="off"
+            autoCorrect="on"
+            data-lpignore="true"
+            data-1p-ignore="true"
             autoFocus
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -221,15 +226,20 @@ export function ItemFormSheet({
         {/* Budget / Price */}
         <div>
           <label
-            htmlFor="item-price"
+            htmlFor="item-price-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Бюджет / Цена, ₽ (необязательно)
           </label>
           <input
-            id="item-price"
+            id="item-price-input"
+            name="item-price-input"
             type="text"
             inputMode="numeric"
+            autoComplete="off"
+            autoCorrect="on"
+            data-lpignore="true"
+            data-1p-ignore="true"
             value={priceInput}
             onChange={(e) => setPriceInput(e.target.value.replace(/[^\d\s]/g, ''))}
             placeholder="Например: 6500"
@@ -298,7 +308,14 @@ export function ItemFormSheet({
 
           <div className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
             <input
-              type="url"
+              id="item-link-url-input"
+              name="item-link-url-input"
+              type="text"
+              inputMode="url"
+              autoComplete="off"
+              autoCorrect="off"
+              data-lpignore="true"
+              data-1p-ignore="true"
               value={draftUrl}
               onChange={(e) => setDraftUrl(e.target.value)}
               placeholder="https://ozon.ru/..."
@@ -306,7 +323,13 @@ export function ItemFormSheet({
             />
             <div className="flex gap-2">
               <input
+                id="item-link-label-input"
+                name="item-link-label-input"
                 type="text"
+                autoComplete="off"
+                autoCorrect="on"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 value={draftLabel}
                 onChange={(e) => setDraftLabel(e.target.value)}
                 placeholder="Подпись (например: Ozon)"
@@ -328,14 +351,19 @@ export function ItemFormSheet({
         {/* Note */}
         <div>
           <label
-            htmlFor="item-note"
+            htmlFor="item-note-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Заметка
           </label>
           <textarea
-            id="item-note"
+            id="item-note-input"
+            name="item-note-input"
             rows={2}
+            autoComplete="off"
+            autoCorrect="on"
+            data-lpignore="true"
+            data-1p-ignore="true"
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Параметры, размеры, что важно не забыть..."

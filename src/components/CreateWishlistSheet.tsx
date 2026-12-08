@@ -64,17 +64,22 @@ export function CreateWishlistSheet({
       onClose={onClose}
       title={editingWishlist ? 'Настройки вишлиста' : 'Новый вишлист'}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form autoComplete="off" onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label
-            htmlFor="wishlist-title"
+            htmlFor="wishlist-title-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Название вишлиста
           </label>
           <input
-            id="wishlist-title"
+            id="wishlist-title-input"
+            name="wishlist-title-input"
             type="text"
+            autoComplete="off"
+            autoCorrect="on"
+            data-lpignore="true"
+            data-1p-ignore="true"
             autoFocus
             required
             maxLength={120}
@@ -87,14 +92,19 @@ export function CreateWishlistSheet({
 
         <div>
           <label
-            htmlFor="wishlist-description"
+            htmlFor="wishlist-description-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Описание (необязательно)
           </label>
           <textarea
-            id="wishlist-description"
+            id="wishlist-description-input"
+            name="wishlist-description-input"
             rows={3}
+            autoComplete="off"
+            autoCorrect="on"
+            data-lpignore="true"
+            data-1p-ignore="true"
             maxLength={500}
             value={description}
             onChange={(e) => setDescription(e.target.value)}

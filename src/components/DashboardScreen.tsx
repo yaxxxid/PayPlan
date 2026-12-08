@@ -26,8 +26,6 @@ interface DashboardScreenProps {
   onSelectSection: (section: AppSection) => void;
   rolesByListId?: Record<string, ListRole>;
   memberCountsByListId?: Record<string, number>;
-  userDisplayName?: string;
-  userLogin?: string;
   isLoading?: boolean;
   pushStatus: PushToggleStatus;
   pushBusy?: boolean;
@@ -50,8 +48,6 @@ export function DashboardScreen({
   onSelectSection,
   rolesByListId = {},
   memberCountsByListId = {},
-  userDisplayName,
-  userLogin,
   isLoading = false,
   pushStatus,
   pushBusy = false,
@@ -131,8 +127,6 @@ export function DashboardScreen({
         onSelectSection={onSelectSection}
         shoppingCount={counts.active}
         wishlistsCount={wishlistsCount}
-        userDisplayName={userDisplayName}
-        userLogin={userLogin}
         pushStatus={pushStatus}
         pushBusy={pushBusy}
         onTogglePush={onTogglePush}

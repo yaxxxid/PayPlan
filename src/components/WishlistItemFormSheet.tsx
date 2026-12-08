@@ -136,17 +136,22 @@ export function WishlistItemFormSheet({
       onClose={onClose}
       title={editingItem ? 'Редактировать хотелку' : 'Новая хотелка'}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form autoComplete="off" onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label
-            htmlFor="wishlist-item-title"
+            htmlFor="wishlist-item-title-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Название *
           </label>
           <input
-            id="wishlist-item-title"
+            id="wishlist-item-title-input"
+            name="wishlist-item-title-input"
             type="text"
+            autoComplete="off"
+            autoCorrect="on"
+            data-lpignore="true"
+            data-1p-ignore="true"
             autoFocus
             required
             maxLength={200}
@@ -186,7 +191,7 @@ export function WishlistItemFormSheet({
         <div>
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <label
-              htmlFor="wishlist-item-url-0"
+              htmlFor="wishlist-item-link-0"
               className="block text-xs font-semibold uppercase tracking-wider text-slate-500"
             >
               Ссылки (необязательно)
@@ -209,9 +214,14 @@ export function WishlistItemFormSheet({
                 <div className="relative flex-1">
                   <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    id={`wishlist-item-url-${index}`}
+                    id={`wishlist-item-link-${index}`}
+                    name={`wishlist-item-link-${index}`}
                     type="text"
                     inputMode="url"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
                     value={value}
                     onChange={(e) => handleUrlChange(index, e.target.value)}
                     placeholder={
@@ -243,7 +253,7 @@ export function WishlistItemFormSheet({
 
         <div>
           <label
-            htmlFor="wishlist-item-price"
+            htmlFor="wishlist-item-price-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Примерная цена, ₽ (необязательно)
@@ -251,10 +261,15 @@ export function WishlistItemFormSheet({
           <div className="relative">
             <Banknote className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              id="wishlist-item-price"
+              id="wishlist-item-price-input"
+              name="wishlist-item-price-input"
               type="text"
               inputMode="numeric"
               pattern="[0-9]*"
+              autoComplete="off"
+              autoCorrect="on"
+              data-lpignore="true"
+              data-1p-ignore="true"
               maxLength={12}
               value={price}
               onChange={(e) => setPrice(sanitizeWishlistPriceInput(e.target.value))}
@@ -267,7 +282,7 @@ export function WishlistItemFormSheet({
 
         <div>
           <label
-            htmlFor="wishlist-item-comment"
+            htmlFor="wishlist-item-comment-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Комментарий (необязательно)
@@ -275,8 +290,13 @@ export function WishlistItemFormSheet({
           <div className="relative">
             <MessageSquareText className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
             <textarea
-              id="wishlist-item-comment"
+              id="wishlist-item-comment-input"
+              name="wishlist-item-comment-input"
               rows={2}
+              autoComplete="off"
+              autoCorrect="on"
+              data-lpignore="true"
+              data-1p-ignore="true"
               maxLength={500}
               value={comment}
               onChange={(e) => setComment(e.target.value)}
