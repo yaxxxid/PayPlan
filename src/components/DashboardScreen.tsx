@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
   ChevronRight,
   Flame,
   LogOut,
+  MoreVertical,
   Pencil,
   Pin,
   Plus,
@@ -63,6 +64,35 @@ export function DashboardScreen({
   onSignOut,
 }: DashboardScreenProps) {
   const [viewMode, setViewMode] = useState<'active' | 'archive'>('active');
+  const [openMenuListId, setOpenMenuListId] = useState<string | null>(null);
+  const [menuOpensUpward, setMenuOpensUpward] = useState(false);
+
+  useEffect(() => {
+    if (!openMenuListId) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        e.target instanceof Element &&
+        e.target.closest('[data-list-menu-root="true"]')
+      ) {
+        return;
+      }
+      setOpenMenuListId(null);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenMenuListId(null);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuListId]);
 
   const counts = useMemo(() => {
     const active = lists.filter((l) => !l.isArchived).length;
@@ -137,7 +167,10 @@ export function DashboardScreen({
         <div className="grid grid-cols-2 p-1 rounded-2xl bg-slate-200/75">
           <button
             type="button"
-            onClick={() => setViewMode('active')}
+            onClick={() => {
+              setOpenMenuListId(null);
+              setViewMode('active');
+            }}
             className={`py-2 px-3 rounded-xl text-sm font-semibold transition-all ${
               viewMode === 'active'
                 ? 'bg-white text-slate-900 shadow-xs'
@@ -148,7 +181,10 @@ export function DashboardScreen({
           </button>
           <button
             type="button"
-            onClick={() => setViewMode('archive')}
+            onClick={() => {
+              setOpenMenuListId(null);
+              setViewMode('archive');
+            }}
             className={`py-2 px-3 rounded-xl text-sm font-semibold transition-all ${
               viewMode === 'archive'
                 ? 'bg-white text-slate-900 shadow-xs'
@@ -216,6 +252,20 @@ export function DashboardScreen({
             const isOwner = role === 'owner';
             const membersCount = memberCountsByListId[list.id] ?? 1;
             const isShared = membersCount > 1 || !isOwner;
+            const hasCardMenu = isOwner || Boolean(onLeavePlan);
+            const isMenuOpen = openMenuListId === list.id;
+
+            const handleToggleMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+              e.stopPropagation();
+              if (isMenuOpen) {
+                setOpenMenuListId(null);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const spaceBelow = window.innerHeight - rect.bottom;
+              setMenuOpensUpward(spaceBelow < 220);
+              setOpenMenuListId(list.id);
+            };
 
             return (
               <div
@@ -224,12 +274,15 @@ export function DashboardScreen({
                 tabIndex={0}
                 onClick={() => onOpenPlan(list.id)}
                 onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
                     onOpenPlan(list.id);
                   }
                 }}
-                className="group relative bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs hover:shadow-md hover:border-slate-300 active:scale-[0.99] transition-all cursor-pointer"
+                className={`group relative bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs hover:shadow-md hover:border-slate-300 transition-all cursor-pointer ${
+                  isMenuOpen ? 'z-40' : 'z-0 active:scale-[0.99]'
+                }`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
@@ -275,90 +328,145 @@ export function DashboardScreen({
                     </div>
                   </div>
 
-                  {/* Quick card actions */}
-                  {isOwner ? (
+                  {/* Card context menu ("⋮") */}
+                  {hasCardMenu && (
                     <div
-                      className="flex items-center gap-1 shrink-0"
+                      data-list-menu-root="true"
+                      className="relative shrink-0"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
                         type="button"
-                        onClick={() => onEditPlan(list)}
-                        title="Редактировать список"
-                        aria-label="Редактировать список"
-                        className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                        onClick={handleToggleMenu}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        aria-label={`Действия со списком ${list.title}`}
+                        title="Действия со списком"
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
+                          isMenuOpen
+                            ? 'bg-slate-100 text-slate-900'
+                            : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                        }`}
                       >
-                        <Pencil className="w-4 h-4" />
+                        <MoreVertical className="w-4 h-4" />
                       </button>
 
-                      {viewMode === 'active' && (
-                        <button
-                          type="button"
-                          onClick={() => onTogglePin(list.id)}
-                          title={list.isPinned ? 'Открепить' : 'Закрепить сверху'}
-                          aria-label={list.isPinned ? 'Открепить' : 'Закрепить сверху'}
-                          className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
-                            list.isPinned
-                              ? 'text-blue-600 bg-blue-50 hover:bg-blue-100'
-                              : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                      {isMenuOpen && (
+                        <div
+                          role="menu"
+                          className={`absolute right-0 z-50 min-w-[200px] max-w-[calc(100vw-2rem)] rounded-2xl bg-white border border-slate-200 shadow-xl shadow-slate-900/15 py-1.5 animate-fade-in ${
+                            menuOpensUpward
+                              ? 'bottom-full mb-1.5'
+                              : 'top-full mt-1.5'
                           }`}
                         >
-                          <Pin
-                            className={`w-4 h-4 ${list.isPinned ? 'fill-blue-600' : ''}`}
-                          />
-                        </button>
-                      )}
+                          {isOwner ? (
+                            <>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuListId(null);
+                                  onEditPlan(list);
+                                }}
+                                className="w-full px-3.5 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2.5 transition-colors"
+                              >
+                                <Pencil className="w-4 h-4 text-slate-400 shrink-0" />
+                                <span>Редактировать</span>
+                              </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onToggleArchive(list.id)}
-                        title={list.isArchived ? 'Вернуть из архива' : 'В архив'}
-                        aria-label={list.isArchived ? 'Вернуть из архива' : 'В архив'}
-                        className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
-                      >
-                        {list.isArchived ? (
-                          <ArchiveRestore className="w-4 h-4" />
-                        ) : (
-                          <Archive className="w-4 h-4" />
-                        )}
-                      </button>
+                              {!list.isArchived && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuListId(null);
+                                    onTogglePin(list.id);
+                                  }}
+                                  className="w-full px-3.5 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2.5 transition-colors"
+                                >
+                                  <Pin
+                                    className={`w-4 h-4 shrink-0 ${
+                                      list.isPinned
+                                        ? 'text-blue-600 fill-blue-600'
+                                        : 'text-slate-400'
+                                    }`}
+                                  />
+                                  <span>
+                                    {list.isPinned
+                                      ? 'Открепить'
+                                      : 'Закрепить сверху'}
+                                  </span>
+                                </button>
+                              )}
 
-                      {list.isArchived && (
-                        <button
-                          type="button"
-                          onClick={() => onDeletePlan(list.id)}
-                          title="Удалить навсегда"
-                          aria-label="Удалить навсегда"
-                          className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuListId(null);
+                                  onToggleArchive(list.id);
+                                }}
+                                className="w-full px-3.5 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2.5 transition-colors"
+                              >
+                                {list.isArchived ? (
+                                  <>
+                                    <ArchiveRestore className="w-4 h-4 text-slate-400 shrink-0" />
+                                    <span>Разархивировать</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Archive className="w-4 h-4 text-slate-400 shrink-0" />
+                                    <span>Архивировать</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <div className="my-1 border-t border-slate-100" />
+
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuListId(null);
+                                  if (
+                                    window.confirm(
+                                      `Удалить список «${list.title}» и все покупки в нём навсегда?`
+                                    )
+                                  ) {
+                                    onDeletePlan(list.id);
+                                  }
+                                }}
+                                className="w-full px-3.5 py-2.5 text-left text-sm font-medium text-rose-600 hover:bg-rose-50 active:bg-rose-100 flex items-center gap-2.5 transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4 shrink-0" />
+                                <span>Удалить</span>
+                              </button>
+                            </>
+                          ) : onLeavePlan ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuListId(null);
+                                if (
+                                  window.confirm(
+                                    `Выйти из списка «${list.title}»? У владельца он сохранится.`
+                                  )
+                                ) {
+                                  onLeavePlan(list.id);
+                                }
+                              }}
+                              className="w-full px-3.5 py-2.5 text-left text-sm font-medium text-rose-600 hover:bg-rose-50 active:bg-rose-100 flex items-center gap-2.5 transition-colors"
+                            >
+                              <LogOut className="w-4 h-4 shrink-0" />
+                              <span>Выйти из списка</span>
+                            </button>
+                          ) : null}
+                        </div>
                       )}
                     </div>
-                  ) : onLeavePlan ? (
-                    <div
-                      className="flex items-center gap-1 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              `Выйти из списка «${list.title}»? У владельца он сохранится.`
-                            )
-                          ) {
-                            onLeavePlan(list.id);
-                          }
-                        }}
-                        title="Выйти из списка"
-                        aria-label="Выйти из списка"
-                        className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                      >
-                        <LogOut className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ) : null}
+                  )}
                 </div>
 
                 {/* Progress row */}
