@@ -83,6 +83,7 @@ export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistra
   }
   const registration = await navigator.serviceWorker.register('/sw.js', {
     scope: '/',
+    updateViaCache: 'none',
   });
   await navigator.serviceWorker.ready;
   return registration;

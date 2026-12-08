@@ -3,10 +3,10 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-const APP_BUILD_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const APP_VERSION = Date.now().toString();
 
 function appVersionPlugin(): Plugin {
-  const payload = JSON.stringify({ buildId: APP_BUILD_ID });
+  const payload = JSON.stringify({ version: APP_VERSION });
 
   return {
     name: 'app-version-json',
@@ -14,7 +14,10 @@ function appVersionPlugin(): Plugin {
       server.middlewares.use('/version.json', (_req, res) => {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader(
+          'Cache-Control',
+          'no-store, no-cache, must-revalidate, max-age=0'
+        );
         res.end(payload);
       });
     },
@@ -30,7 +33,8 @@ function appVersionPlugin(): Plugin {
 
 export default defineConfig({
   define: {
-    __APP_BUILD_ID__: JSON.stringify(APP_BUILD_ID),
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+    __APP_BUILD_ID__: JSON.stringify(APP_VERSION),
   },
   plugins: [
     react(),
@@ -40,7 +44,8 @@ export default defineConfig({
       strategies: 'injectManifest',
       srcDir: 'public',
       filename: 'sw.js',
-      registerType: 'autoUpdate',
+      injectRegister: false,
+      registerType: 'prompt',
       injectManifest: {
         injectionPoint: undefined,
       },

@@ -25,6 +25,7 @@ let apiMod;
 let workerMod;
 let wishlistUtilsMod;
 let wishlistApiMod;
+let appUpdateMod;
 
 before(async () => {
   vite = await createServer({
@@ -38,6 +39,7 @@ before(async () => {
   workerMod = await vite.ssrLoadModule('/worker/index.ts');
   wishlistUtilsMod = await vite.ssrLoadModule('/src/utils/wishlist.ts');
   wishlistApiMod = await vite.ssrLoadModule('/src/lib/wishlistApi.ts');
+  appUpdateMod = await vite.ssrLoadModule('/src/utils/appUpdate.ts');
 });
 
 after(async () => {
@@ -1212,5 +1214,72 @@ describe('Worker /api/auth/request-password-reset Profile Email Match', () => {
       assert.equal(data.ok, true);
       assert.equal(recoverPayload?.email, 'alexey@example.com');
     });
+  });
+});
+
+describe('PWA Update Mechanism & iOS Cache-Control Headers', () => {
+  const testEnv = {
+    ASSETS: {
+      fetch: async (req) =>
+        new Response('ok', {
+          status: 200,
+          headers: {
+            'Cache-Control': req.url.includes('/assets/')
+              ? 'public, max-age=31536000, immutable'
+              : 'public, max-age=3600',
+          },
+        }),
+    },
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'service-role-test-key',
+    VAPID_PUBLIC_KEY: 'test-public',
+    VAPID_PRIVATE_KEY: 'test-private',
+  };
+
+  test('appUpdate helpers enforce 30s throttle and detect server version changes', () => {
+    assert.equal(appUpdateMod.UPDATE_CHECK_THROTTLE_MS, 30_000);
+    assert.equal(
+      appUpdateMod.extractServerVersion({ version: '1765200000000' }),
+      '1765200000000'
+    );
+    assert.equal(
+      appUpdateMod.isNewVersionAvailable('1765200000000', '1765200000000'),
+      false
+    );
+    assert.equal(
+      appUpdateMod.isNewVersionAvailable('1765200000001', '1765200000000'),
+      true
+    );
+    assert.equal(
+      appUpdateMod.isNewVersionAvailable('', '1765200000000'),
+      false
+    );
+  });
+
+  test('Worker sends strict no-store Cache-Control on /version.json, /sw.js, /index.html, and SPA shell routes', async () => {
+    const paths = ['/version.json', '/sw.js', '/index.html', '/', '/w/demo1234'];
+    for (const reqPath of paths) {
+      const res = await workerMod.default.fetch(
+        new Request(`https://app.test${reqPath}`),
+        testEnv
+      );
+      assert.equal(res.status, 200);
+      assert.equal(
+        res.headers.get('Cache-Control'),
+        'no-store, no-cache, must-revalidate, max-age=0',
+        `Expected strict no-store Cache-Control on ${reqPath}`
+      );
+      assert.equal(res.headers.get('Pragma'), 'no-cache');
+      assert.equal(res.headers.get('Expires'), '0');
+    }
+
+    const staticBundleRes = await workerMod.default.fetch(
+      new Request('https://app.test/assets/index-abc123.js'),
+      testEnv
+    );
+    assert.equal(
+      staticBundleRes.headers.get('Cache-Control'),
+      'public, max-age=31536000, immutable'
+    );
   });
 });

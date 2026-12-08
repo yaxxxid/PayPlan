@@ -67,6 +67,25 @@ function jsonResponse(
   });
 }
 
+export const NO_STORE_CACHE_CONTROL =
+  'no-store, no-cache, must-revalidate, max-age=0';
+
+async function fetchAssetWithNoStore(
+  env: Env,
+  request: Request
+): Promise<Response> {
+  const assetRes = await env.ASSETS.fetch(request);
+  const headers = new Headers(assetRes.headers);
+  headers.set('Cache-Control', NO_STORE_CACHE_CONTROL);
+  headers.set('Pragma', 'no-cache');
+  headers.set('Expires', '0');
+  return new Response(assetRes.body, {
+    status: assetRes.status,
+    statusText: assetRes.statusText,
+    headers,
+  });
+}
+
 const SAFE_SHARE_TOKEN_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
 const WISHLIST_PRIORITY_ORDER: Record<string, number> = {
   really_want: 0,
@@ -1446,15 +1465,16 @@ export default {
       return jsonResponse({ error: 'Not found' }, 404);
     }
 
-    if (url.pathname === '/version.json') {
-      const assetRes = await env.ASSETS.fetch(request);
-      const headers = new Headers(assetRes.headers);
-      headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-      return new Response(assetRes.body, {
-        status: assetRes.status,
-        statusText: assetRes.statusText,
-        headers,
-      });
+    if (
+      url.pathname === '/version.json' ||
+      url.pathname === '/sw.js' ||
+      url.pathname === '/registerSW.js' ||
+      url.pathname === '/manifest.webmanifest' ||
+      url.pathname === '/index.html' ||
+      url.pathname === '/' ||
+      !/\.[a-zA-Z0-9]+$/.test(url.pathname)
+    ) {
+      return fetchAssetWithNoStore(env, request);
     }
 
     return env.ASSETS.fetch(request);
