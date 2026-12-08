@@ -15,7 +15,10 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { WISHLIST_PRIORITY_META } from '../constants';
+import {
+  NO_AUTOFILL_TEXT_INPUT_PROPS,
+  WISHLIST_PRIORITY_META,
+} from '../constants';
 import { supabase } from '../lib/supabase';
 import {
   bookGuestWishlistItem,
@@ -697,11 +700,8 @@ export function GuestWishlistScreen({
               <input
                 id="gift-signer-name"
                 name="gift-signer-name"
-                type="text"
-                autoComplete="off"
-                autoCorrect="on"
-                data-lpignore="true"
-                data-1p-ignore="true"
+                {...NO_AUTOFILL_TEXT_INPUT_PROPS}
+                enterKeyHint="done"
                 autoFocus
                 required
                 maxLength={80}

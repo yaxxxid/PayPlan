@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link2, Plus, Trash2, X, Zap } from 'lucide-react';
-import { LARGE_STATUS_META, PRIORITY_META } from '../constants';
+import {
+  LARGE_STATUS_META,
+  NO_AUTOFILL_RAW_INPUT_PROPS,
+  NO_AUTOFILL_TEXTAREA_PROPS,
+  NO_AUTOFILL_TEXT_INPUT_PROPS,
+  PRIORITY_META,
+} from '../constants';
 import type {
   ItemLink,
   LargeStatus,
@@ -162,11 +168,8 @@ export function ItemFormSheet({
           <input
             id="item-title-input"
             name="item-title-input"
-            type="text"
-            autoComplete="off"
-            autoCorrect="on"
-            data-lpignore="true"
-            data-1p-ignore="true"
+            {...NO_AUTOFILL_TEXT_INPUT_PROPS}
+            enterKeyHint="next"
             autoFocus
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -234,12 +237,9 @@ export function ItemFormSheet({
           <input
             id="item-price-input"
             name="item-price-input"
-            type="text"
+            {...NO_AUTOFILL_RAW_INPUT_PROPS}
             inputMode="numeric"
-            autoComplete="off"
-            autoCorrect="on"
-            data-lpignore="true"
-            data-1p-ignore="true"
+            enterKeyHint="next"
             value={priceInput}
             onChange={(e) => setPriceInput(e.target.value.replace(/[^\d\s]/g, ''))}
             placeholder="Например: 6500"
@@ -310,12 +310,9 @@ export function ItemFormSheet({
             <input
               id="item-link-url-input"
               name="item-link-url-input"
-              type="text"
+              {...NO_AUTOFILL_RAW_INPUT_PROPS}
               inputMode="url"
-              autoComplete="off"
-              autoCorrect="off"
-              data-lpignore="true"
-              data-1p-ignore="true"
+              enterKeyHint="next"
               value={draftUrl}
               onChange={(e) => setDraftUrl(e.target.value)}
               placeholder="https://ozon.ru/..."
@@ -325,11 +322,8 @@ export function ItemFormSheet({
               <input
                 id="item-link-label-input"
                 name="item-link-label-input"
-                type="text"
-                autoComplete="off"
-                autoCorrect="on"
-                data-lpignore="true"
-                data-1p-ignore="true"
+                {...NO_AUTOFILL_TEXT_INPUT_PROPS}
+                enterKeyHint="next"
                 value={draftLabel}
                 onChange={(e) => setDraftLabel(e.target.value)}
                 placeholder="Подпись (например: Ozon)"
@@ -360,10 +354,7 @@ export function ItemFormSheet({
             id="item-note-input"
             name="item-note-input"
             rows={2}
-            autoComplete="off"
-            autoCorrect="on"
-            data-lpignore="true"
-            data-1p-ignore="true"
+            {...NO_AUTOFILL_TEXTAREA_PROPS}
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Параметры, размеры, что важно не забыть..."

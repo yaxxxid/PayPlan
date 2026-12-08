@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Eye, EyeOff, Users } from 'lucide-react';
-import { WISHLIST_VISIBILITY_META } from '../constants';
+import {
+  NO_AUTOFILL_TEXTAREA_PROPS,
+  NO_AUTOFILL_TEXT_INPUT_PROPS,
+  WISHLIST_VISIBILITY_META,
+} from '../constants';
 import type { Wishlist, WishlistVisibilityMode } from '../types';
 import { BottomSheet } from './BottomSheet';
 
@@ -75,11 +79,8 @@ export function CreateWishlistSheet({
           <input
             id="wishlist-title-input"
             name="wishlist-title-input"
-            type="text"
-            autoComplete="off"
-            autoCorrect="on"
-            data-lpignore="true"
-            data-1p-ignore="true"
+            {...NO_AUTOFILL_TEXT_INPUT_PROPS}
+            enterKeyHint="next"
             autoFocus
             required
             maxLength={120}
@@ -101,10 +102,7 @@ export function CreateWishlistSheet({
             id="wishlist-description-input"
             name="wishlist-description-input"
             rows={3}
-            autoComplete="off"
-            autoCorrect="on"
-            data-lpignore="true"
-            data-1p-ignore="true"
+            {...NO_AUTOFILL_TEXTAREA_PROPS}
             maxLength={500}
             value={description}
             onChange={(e) => setDescription(e.target.value)}

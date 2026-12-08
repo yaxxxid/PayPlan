@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   LARGE_STATUS_META,
+  NO_AUTOFILL_TEXT_INPUT_PROPS,
   PRIORITY_FILTERS,
   PRIORITY_META,
 } from '../constants';
@@ -735,11 +736,7 @@ export function PlanDetailScreen({
                     id="quick-add-item"
                     name="quick-add-item"
                     ref={quickInputRef}
-                    type="text"
-                    autoComplete="off"
-                    autoCorrect="on"
-                    data-lpignore="true"
-                    data-1p-ignore="true"
+                    {...NO_AUTOFILL_TEXT_INPUT_PROPS}
                     enterKeyHint="done"
                     value={quickTitle}
                     onChange={(e) => setQuickTitle(e.target.value)}

@@ -200,3 +200,36 @@ export const WISHLIST_VISIBILITY_META: Record<
     description: 'Видно «Забронировано: Имя»',
   },
 };
+
+export const NO_AUTOFILL_TEXT_INPUT_PROPS = {
+  type: 'search',
+  autoComplete: 'off',
+  autoCorrect: 'on',
+  'aria-autocomplete': 'none',
+  'data-lpignore': 'true',
+  'data-1p-ignore': 'true',
+  'data-bwignore': 'true',
+  'data-form-type': 'other',
+} as const;
+
+export const NO_AUTOFILL_RAW_INPUT_PROPS = {
+  type: 'search',
+  autoComplete: 'off',
+  autoCapitalize: 'none',
+  autoCorrect: 'off',
+  spellCheck: false,
+  'aria-autocomplete': 'none',
+  'data-lpignore': 'true',
+  'data-1p-ignore': 'true',
+  'data-bwignore': 'true',
+  'data-form-type': 'other',
+} as const;
+
+export const NO_AUTOFILL_TEXTAREA_PROPS = {
+  autoComplete: 'off',
+  autoCorrect: 'on',
+  'data-lpignore': 'true',
+  'data-1p-ignore': 'true',
+  'data-bwignore': 'true',
+  'data-form-type': 'other',
+} as const;

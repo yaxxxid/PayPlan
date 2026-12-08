@@ -1283,3 +1283,48 @@ describe('PWA Update Mechanism & iOS Cache-Control Headers', () => {
     );
   });
 });
+
+describe('Non-Auth Input Autofill Suppression Audit', () => {
+  test('Non-auth components suppress password/email autofill triggers while AuthScreen keeps credential autofill', async () => {
+    const nonAuthFiles = [
+      'src/components/PlanDetailScreen.tsx',
+      'src/components/CreatePlanSheet.tsx',
+      'src/components/ItemFormSheet.tsx',
+      'src/components/CreateWishlistSheet.tsx',
+      'src/components/WishlistItemFormSheet.tsx',
+      'src/components/GuestWishlistScreen.tsx',
+      'src/components/ProfileSheet.tsx',
+    ];
+
+    for (const relPath of nonAuthFiles) {
+      const content = await fs.readFile(path.join(ROOT, relPath), 'utf8');
+      assert.equal(
+        /NO_AUTOFILL_/.test(content),
+        true,
+        `${relPath} should use NO_AUTOFILL_* constants`
+      );
+      assert.equal(
+        /type="text"|type="email"|autoComplete="(?:email|username|current-password|new-password)"/.test(
+          content
+        ),
+        false,
+        `${relPath} must not contain autofill-triggering input type or autoComplete`
+      );
+      assert.equal(
+        /id="(?:profile-login|profile-email|profile-new-password|profile-confirm-password|plan-title|wishlist-title|item-title)"/.test(
+          content
+        ),
+        false,
+        `${relPath} must not expose credential-triggering input IDs`
+      );
+    }
+
+    const authContent = await fs.readFile(
+      path.join(ROOT, 'src/components/AuthScreen.tsx'),
+      'utf8'
+    );
+    assert.equal(/autoComplete="username"/.test(authContent), true);
+    assert.equal(/'current-password'/.test(authContent), true);
+    assert.equal(/'new-password'/.test(authContent), true);
+  });
+});

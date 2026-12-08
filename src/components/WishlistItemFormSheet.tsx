@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Banknote, Link2, MessageSquareText, Plus, X } from 'lucide-react';
-import { WISHLIST_PRIORITY_META } from '../constants';
+import {
+  NO_AUTOFILL_RAW_INPUT_PROPS,
+  NO_AUTOFILL_TEXTAREA_PROPS,
+  NO_AUTOFILL_TEXT_INPUT_PROPS,
+  WISHLIST_PRIORITY_META,
+} from '../constants';
 import type { WishlistItem, WishlistPriority } from '../types';
 import {
   MAX_WISHLIST_URLS,
@@ -147,11 +152,8 @@ export function WishlistItemFormSheet({
           <input
             id="wishlist-item-title-input"
             name="wishlist-item-title-input"
-            type="text"
-            autoComplete="off"
-            autoCorrect="on"
-            data-lpignore="true"
-            data-1p-ignore="true"
+            {...NO_AUTOFILL_TEXT_INPUT_PROPS}
+            enterKeyHint="next"
             autoFocus
             required
             maxLength={200}
@@ -216,12 +218,9 @@ export function WishlistItemFormSheet({
                   <input
                     id={`wishlist-item-link-${index}`}
                     name={`wishlist-item-link-${index}`}
-                    type="text"
+                    {...NO_AUTOFILL_RAW_INPUT_PROPS}
                     inputMode="url"
-                    autoComplete="off"
-                    autoCorrect="off"
-                    data-lpignore="true"
-                    data-1p-ignore="true"
+                    enterKeyHint="next"
                     value={value}
                     onChange={(e) => handleUrlChange(index, e.target.value)}
                     placeholder={
@@ -263,13 +262,10 @@ export function WishlistItemFormSheet({
             <input
               id="wishlist-item-price-input"
               name="wishlist-item-price-input"
-              type="text"
+              {...NO_AUTOFILL_RAW_INPUT_PROPS}
               inputMode="numeric"
               pattern="[0-9]*"
-              autoComplete="off"
-              autoCorrect="on"
-              data-lpignore="true"
-              data-1p-ignore="true"
+              enterKeyHint="next"
               maxLength={12}
               value={price}
               onChange={(e) => setPrice(sanitizeWishlistPriceInput(e.target.value))}
@@ -293,10 +289,7 @@ export function WishlistItemFormSheet({
               id="wishlist-item-comment-input"
               name="wishlist-item-comment-input"
               rows={2}
-              autoComplete="off"
-              autoCorrect="on"
-              data-lpignore="true"
-              data-1p-ignore="true"
+              {...NO_AUTOFILL_TEXTAREA_PROPS}
               maxLength={500}
               value={comment}
               onChange={(e) => setComment(e.target.value)}

@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Pin } from 'lucide-react';
-import { PLAN_COLORS, PLAN_ICON_OPTIONS } from '../constants';
+import {
+  NO_AUTOFILL_TEXT_INPUT_PROPS,
+  PLAN_COLORS,
+  PLAN_ICON_OPTIONS,
+} from '../constants';
 import type { PlanColor, PlanIcon, ShoppingList } from '../types';
 import { BottomSheet } from './BottomSheet';
 import { PlanIconBadge } from './PlanIconBadge';
@@ -70,11 +74,8 @@ export function CreatePlanSheet({
           <input
             id="list-title-input"
             name="list-title-input"
-            type="text"
-            autoComplete="off"
-            autoCorrect="on"
-            data-lpignore="true"
-            data-1p-ignore="true"
+            {...NO_AUTOFILL_TEXT_INPUT_PROPS}
+            enterKeyHint="done"
             autoFocus
             value={title}
             onChange={(e) => setTitle(e.target.value)}

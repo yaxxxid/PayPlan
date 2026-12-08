@@ -12,6 +12,10 @@ import {
   User,
 } from 'lucide-react';
 import {
+  NO_AUTOFILL_RAW_INPUT_PROPS,
+  NO_AUTOFILL_TEXT_INPUT_PROPS,
+} from '../constants';
+import {
   fetchNotificationSettings,
   getBrowserTimezone,
   normalizeDigestTime,
@@ -336,7 +340,7 @@ export function ProfileSheet({
 
   return (
     <BottomSheet isOpen={isOpen} onClose={onClose} title="Профиль">
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form autoComplete="off" onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs leading-relaxed">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -346,7 +350,7 @@ export function ProfileSheet({
 
         <div>
           <label
-            htmlFor="profile-display-name"
+            htmlFor="member-alias-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Отображаемое имя
@@ -354,8 +358,10 @@ export function ProfileSheet({
           <div className="relative">
             <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              id="profile-display-name"
-              type="text"
+              id="member-alias-input"
+              name="member-alias-input"
+              {...NO_AUTOFILL_TEXT_INPUT_PROPS}
+              enterKeyHint="next"
               maxLength={40}
               value={displayName}
               onChange={(e) => {
@@ -373,7 +379,7 @@ export function ProfileSheet({
 
         <div>
           <label
-            htmlFor="profile-login"
+            htmlFor="member-handle-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Логин
@@ -381,11 +387,10 @@ export function ProfileSheet({
           <div className="relative">
             <AtSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              id="profile-login"
-              type="text"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
+              id="member-handle-input"
+              name="member-handle-input"
+              {...NO_AUTOFILL_RAW_INPUT_PROPS}
+              enterKeyHint="next"
               required
               value={login}
               onChange={(e) => {
@@ -403,7 +408,7 @@ export function ProfileSheet({
 
         <div>
           <label
-            htmlFor="profile-email"
+            htmlFor="member-contact-input"
             className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
           >
             Email (для восстановления пароля)
@@ -411,12 +416,11 @@ export function ProfileSheet({
           <div className="relative">
             <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              id="profile-email"
-              type="email"
-              autoComplete="email"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
+              id="member-contact-input"
+              name="member-contact-input"
+              {...NO_AUTOFILL_RAW_INPUT_PROPS}
+              inputMode="email"
+              enterKeyHint="next"
               value={profileEmail}
               onChange={(e) => {
                 setProfileEmail(e.target.value);
@@ -438,7 +442,7 @@ export function ProfileSheet({
 
           <div>
             <label
-              htmlFor="profile-new-password"
+              htmlFor="member-code-a"
               className="block text-xs font-medium text-slate-600 mb-1"
             >
               Новый пароль
@@ -446,16 +450,24 @@ export function ProfileSheet({
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                id="profile-new-password"
-                type="password"
-                autoComplete="new-password"
+                id="member-code-a"
+                name="member-code-a"
+                {...NO_AUTOFILL_RAW_INPUT_PROPS}
+                type={
+                  typeof CSS !== 'undefined' &&
+                  typeof CSS.supports === 'function' &&
+                  CSS.supports('-webkit-text-security', 'disc')
+                    ? 'search'
+                    : 'password'
+                }
+                enterKeyHint="next"
                 value={newPassword}
                 onChange={(e) => {
                   setNewPassword(e.target.value);
                   if (error) setError(null);
                 }}
                 placeholder="Оставьте пустым, чтобы не менять"
-                className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+                className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all masked-secret-input"
               />
             </div>
           </div>
@@ -463,7 +475,7 @@ export function ProfileSheet({
           {newPassword.length > 0 && (
             <div>
               <label
-                htmlFor="profile-confirm-password"
+                htmlFor="member-code-b"
                 className="block text-xs font-medium text-slate-600 mb-1"
               >
                 Повторите новый пароль
@@ -471,16 +483,24 @@ export function ProfileSheet({
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  id="profile-confirm-password"
-                  type="password"
-                  autoComplete="new-password"
+                  id="member-code-b"
+                  name="member-code-b"
+                  {...NO_AUTOFILL_RAW_INPUT_PROPS}
+                  type={
+                    typeof CSS !== 'undefined' &&
+                    typeof CSS.supports === 'function' &&
+                    CSS.supports('-webkit-text-security', 'disc')
+                      ? 'search'
+                      : 'password'
+                  }
+                  enterKeyHint="done"
                   value={confirmPassword}
                   onChange={(e) => {
                     setConfirmPassword(e.target.value);
                     if (error) setError(null);
                   }}
                   placeholder="Минимум 6 символов"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all masked-secret-input"
                 />
               </div>
             </div>
